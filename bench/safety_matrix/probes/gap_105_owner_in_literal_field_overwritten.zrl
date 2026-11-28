@@ -1,8 +1,7 @@
 // name: An Arena moved into a struct beside a view into it, then the arena field overwritten
-// expected: known_gap
-// gap: an owner moved into a struct, tuple or array literal beside a view of its own storage takes no borrow with it: the view's borrow stays on the moved-from local, so a release, overwrite or move of the aggregate (or of the owner's field in it) conflicts with nothing. Route class: an owner moved into an aggregate literal together with a view of what it owns
-// observed: runtime_fault
-// Overwriting the field drops the old arena (munmap); the view then reads unmapped memory.
+// expected: compile_reject
+// Refused at the assignment: the view's borrow is re-rooted at l.arena, so overwriting it conflicts while l.data is read.
+// Accepted before the rule: overwriting the field dropped the old arena (munmap) and the view faulted.
 import "mem.zrl";
 import "vec.zrl";
 use mem::Arena;

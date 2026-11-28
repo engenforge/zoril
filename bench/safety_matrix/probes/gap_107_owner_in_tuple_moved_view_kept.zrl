@@ -1,7 +1,6 @@
 // name: The same with a tuple: a view copied out of (arena, view), then the tuple moved into a callee
-// expected: known_gap
-// gap: an owner moved into a struct, tuple or array literal beside a view of its own storage takes no borrow with it: the view's borrow stays on the moved-from local, so a release, overwrite or move of the aggregate (or of the owner's field in it) conflicts with nothing. Route class: an owner moved into an aggregate literal together with a view of what it owns
-// observed: runtime_fault
+// expected: compile_reject
+// Refused at sink(t): x holds the borrow of t.0 it copied out of t, so moving t conflicts.
 import "mem.zrl";
 import "vec.zrl";
 use mem::Arena;

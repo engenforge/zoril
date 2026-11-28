@@ -1,0 +1,19 @@
+// A view of the arena's slot (`&Arena`, handed back by a call) carried beside the arena: the slot
+// moves with the struct, so the view does not travel with it and the move is refused.
+// EXPECT: cannot move borrowed value
+// expected compile fail
+import "mem.zrl";
+use mem::Arena;
+
+struct R { arena: Arena, r: &Arena }
+
+fn id(a: &Arena) -> &Arena { return a; }
+
+fn main() -> i32 {
+    let a = Arena.new(4096).unwrap();
+    let p = id(&a);
+    let l = R { arena: a, r: p };
+    let m = l;
+    let _ = m.r;
+    return 0;
+}

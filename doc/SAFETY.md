@@ -194,8 +194,6 @@ Live probe counts, trusted-base census figures, and the ZIR/ZIL route reachabili
 
 The matrix has no row marked `GAP`, and no `known_gap` probes remain open: the unified provenance rules (`doc/design/provenance.md`) and the two-tier liveness model have replaced the legacy escape classifiers, closing the indirect frame/owner escape, `#[borrows()]` narrowing, and loose raw-pointer store probes.
 
-- **An owner moved into an aggregate literal beside a view of its own storage** (`W { v: v, s: v_view }`, `Loaded { arena: a, data: view_into_a }`, a tuple `(a, view)`): the view's borrow stays on the moved-from local, so freeing, resetting, overwriting or moving the owner through the aggregate is not refused, and the view then reads freed memory. Found 2026-11-28; probes `gap_104` to `gap_108`.
-
 The verification ledger and probe inventory live in [`bench/safety_matrix/README.md#known-gaps`](../bench/safety_matrix/README.md#known-gaps).
 
 ---

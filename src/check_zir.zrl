@@ -812,15 +812,97 @@ impl ZirVerifier {
         locals: [Local]
     ) -> bool {
         let is_owner = self.type_owns_storage(self.get_place_type(place, locals), 0 as usize);
+        let whole = place.projections.len == 0 as usize;
         let mut i = 0 as usize;
         while i < state.borrows.len() {
             let b = &state.borrows[i];
+            // A value moved whole takes the views it holds into its own owners' out-of-line
+            // storage with it (move_owner_borrows put them there): an arena's mapping or a
+            // buffer does not move with the value. A view that may address a slot (one the type
+            // test cannot clear and that is not read out of an owner's contents) does not travel.
+            let carried = whole
+                && b.borrower == place.base
+                && (b.derived
+                    || self.views_stay_valid_moved(self.get_place_type(place, locals), 0 as usize));
             if self.borrow_counts(b, state, locals)
+                && !carried
                 && (!b.release_only || is_owner)
                 && self.places_overlap(place, &b.base) {
                 return true;
             }
             i = i + 1 as usize;
+        }
+        return false;
+    }
+
+    // Whether every address a value of TY can hold stays valid when the value is moved: no part
+    // of it can address an owner's slot, which moves, only the out-of-line storage of a standard
+    // owner (an `Arena`'s mapping, a collection's buffer, a box), which does not. Their slots'
+    // fields are private, so safe code reaches them only through a reference to the owner, which
+    // this refuses; a user `Drop` type, a raw pointer, a `fn` value (its environment) and a type
+    // parameter answer no. An arena view is named by the arena's own storage (`Frame(a)`), the
+    // same origin as its slot, so the borrow's flags cannot tell the two apart; the type can.
+    fn views_stay_valid_moved(self: &mut ZirVerifier, ty: u32, depth: usize) -> bool {
+        if depth > 8 as usize || ty == 0 as u32 { return false; }
+        let p_ty = self.type_decl_copy(ty);
+        let tag = p_ty.def.get_tag();
+        if tag == ILTYPE_PRIMITIVE { return true; }
+        if tag == ILTYPE_PTR || tag == ILTYPE_PTRMUT || tag == ILTYPE_SLICE {
+            let to = if tag == ILTYPE_PTR {
+                p_ty.def.get_Ptr()
+            } else if tag == ILTYPE_PTRMUT {
+                p_ty.def.get_PtrMut()
+            } else {
+                p_ty.def.get_Slice().element
+            };
+            return !self.type_owns_storage(to, 0 as usize)
+                && self.views_stay_valid_moved(to, depth + 1 as usize);
+        }
+        if tag == ILTYPE_BOXED {
+            return self.views_stay_valid_moved(p_ty.def.get_Boxed(), depth + 1 as usize);
+        }
+        if tag == ILTYPE_BOXEDMUT {
+            return self.views_stay_valid_moved(p_ty.def.get_BoxedMut(), depth + 1 as usize);
+        }
+        if tag == ILTYPE_TUPLE {
+            for e in p_ty.def.get_Tuple() {
+                if !self.views_stay_valid_moved(*e, depth + 1 as usize) { return false; }
+            }
+            return true;
+        }
+        if tag == ILTYPE_ARRAY {
+            return self.views_stay_valid_moved(p_ty.def.get_Array().element, depth + 1 as usize);
+        }
+        if tag != ILTYPE_USER { return false; }
+        let user = p_ty.def.get_User();
+        let std_owner = self.is_collection_type_name(user.name)
+            || type_name_is(self.intern_table.lookup(user.name), "Arena");
+        if std_owner {
+            for a in user.type_args {
+                if !self.views_stay_valid_moved(*a, depth + 1 as usize) { return false; }
+            }
+            return true;
+        }
+        if self.has_drop_impl(ty) { return false; }
+        let user_id = user.id;
+        if user_id == 0xffffffff as u32 || user_id as usize >= self.zil_module.typedefs.len() {
+            return false;
+        }
+        let p_def = self.zil_module.typedefs[user_id as usize];
+        if p_def.get_tag() == IL_TYPEDEF_STRUCT {
+            for f in p_def.get_Struct().fields {
+                if !self.views_stay_valid_moved(f.ty, depth + 1 as usize) { return false; }
+            }
+            return true;
+        }
+        if p_def.get_tag() == IL_TYPEDEF_ENUM {
+            for v in p_def.get_Enum().variants {
+                if v.payload != 0 as u32
+                    && !self.views_stay_valid_moved(v.payload, depth + 1 as usize) {
+                    return false;
+                }
+            }
+            return true;
         }
         return false;
     }
@@ -2882,9 +2964,144 @@ impl ZirVerifier {
         }
         self.inherit_rv_borrows(rv, local_id, state, locals);
         self.propagate_borrow(rv, state, local_id, locals);
+        let dest = Place { base: local_id, projections: @slice(0 as *mut Projection, 0 as usize) };
+        self.move_owner_borrows(rv, &dest, state, locals);
         self.end_rv_temp_borrows(rv, local_id, state, locals);
         state.ownership[local_id as usize] = OWN_OWNED;
         state.maybe_live[local_id as usize] = false;
+    }
+
+    // A borrow of an owner's storage follows the owner when it is moved: `W { v: v, s: v_view }`
+    // leaves the view's borrow on `w.v`, not on the dead local `v`, so freeing, resetting,
+    // overwriting or moving the owner through `w` still conflicts with the view. Kept on the
+    // moved-from local it constrained nothing, and the view read freed memory. An array element
+    // or an enum payload has no field path here, so the borrow goes to the whole destination.
+    fn move_owner_borrows(
+        self: &mut ZirVerifier,
+        rv: &ZirRvalue,
+        dest: &Place,
+        state: &mut ZirAnalysisState,
+        locals: [Local]
+    ) {
+        if dest.base == 0 as u32 { return; }
+        match *rv {
+            ZirRvalue.Use(p) | ZirRvalue.Boxed(p) => {
+                self.move_borrows_of(&p, dest, state, locals);
+            },
+            ZirRvalue.EnumVariant(_, _, p) => { self.move_borrows_of(&p, dest, state, locals); },
+            ZirRvalue.Array(_, elems) => {
+                for e in elems { self.move_borrows_of(e, dest, state, locals); }
+            },
+            ZirRvalue.Tuple(elems) => {
+                let mut k = 0 as usize;
+                while k < elems.len {
+                    let to = self.place_with(dest, Projection.TupleIndex(k as u32));
+                    self.move_borrows_of(&elems[k], &to, state, locals);
+                    k = k + 1 as usize;
+                }
+            },
+            ZirRvalue.StructLiteral(sty, args) => {
+                let names = self.struct_field_names(sty);
+                let mut k = 0 as usize;
+                while k < args.len {
+                    if k < names.len {
+                        let to = self.place_with(dest, Projection.Field(names[k]));
+                        self.move_borrows_of(&args[k], &to, state, locals);
+                    } else {
+                        self.move_borrows_of(&args[k], dest, state, locals);
+                    }
+                    k = k + 1 as usize;
+                }
+            },
+            _ => {},
+        }
+    }
+
+    // Re-roots every borrow of the owner OP (a whole local that owns storage, moved) at TO.
+    fn move_borrows_of(
+        self: &mut ZirVerifier,
+        op: &Place,
+        to: &Place,
+        state: &mut ZirAnalysisState,
+        locals: [Local]
+    ) {
+        if op.base == 0 as u32 || op.base == to.base || op.projections.len != 0 as usize { return; }
+        if (op.base as usize) > locals.len { return; }
+        let loc = &locals[op.base as usize - 1 as usize];
+        if loc.is_copy || !self.type_owns_storage(loc.ty, 0 as usize) { return; }
+        let mut bi = 0 as usize;
+        while bi < state.borrows.len() {
+            if state.borrows[bi].base.base == op.base {
+                let mut nb = state.borrows[bi];
+                nb.base = self.place_joined(to, nb.base.projections);
+                state.borrows.set(bi, nb);
+            }
+            bi = bi + 1 as usize;
+        }
+    }
+
+    // The interned field names of struct type STY in declaration order, the order of a
+    // `StructLiteral`'s operands; empty when STY is not a struct.
+    // SAFETY: the result is scratch-arena data, reset only once the verifier is gone.
+    #[unsafe(borrows())]
+    fn struct_field_names(self: &mut ZirVerifier, sty: u32) -> [u32] {
+        let none = @slice(0 as *mut u32, 0 as usize);
+        if sty == 0 as u32 { return none; }
+        let p_ty = self.get_type_decl(sty);
+        if p_ty.def.get_tag() != ILTYPE_USER { return none; }
+        let uid = p_ty.def.get_User().id;
+        if uid == 0xffffffff as u32 || (uid as usize) >= self.zil_module.typedefs.len() {
+            return none;
+        }
+        let p_def = self.zil_module.typedefs[uid as usize];
+        if p_def.get_tag() != IL_TYPEDEF_STRUCT { return none; }
+        let fields = p_def.get_Struct().fields;
+        // SAFETY: the allocation is in the verifier's scratch arena, sized for every field name.
+        let out = unsafe {
+            @slice(
+                zoril_allocator_alloc(self.arena, (fields.len * sizeof(u32)) as u64) as *mut u32,
+                fields.len
+            )
+        };
+        let mut i = 0 as usize;
+        while i < fields.len { out[i] = fields[i].name; i = i + 1 as usize; }
+        return out;
+    }
+
+    #[borrows()]
+    fn place_with(self: &mut ZirVerifier, pl: &Place, proj: Projection) -> Place {
+        let one = [proj];
+        return self.place_joined(pl, &one);
+    }
+
+    // PL followed by the projections TAIL, copied into the verifier's scratch arena.
+    // SAFETY: the result is scratch-arena data, reset only once the verifier is gone.
+    #[unsafe(borrows())]
+    fn place_joined(self: &mut ZirVerifier, pl: &Place, tail: [Projection]) -> Place {
+        let new_len = pl.projections.len + tail.len;
+        if new_len == 0 as usize {
+            return Place { base: pl.base, projections: @slice(0 as *mut Projection, 0 as usize) };
+        }
+        let new_projs = unsafe {
+            zoril_allocator_alloc(self.arena, (new_len * sizeof(Projection)) as u64)
+        } as *mut Projection;
+        unsafe {
+            if pl.projections.len > 0 as usize {
+                memcpy(
+                    new_projs as *mut u8,
+                    pl.projections.ptr as *u8,
+                    (pl.projections.len * sizeof(Projection)) as u64
+                );
+            }
+            if tail.len > 0 as usize {
+                memcpy(
+                    (new_projs as usize + pl.projections.len * sizeof(Projection)) as *mut u8,
+                    tail.ptr as *u8,
+                    (tail.len * sizeof(Projection)) as u64
+                );
+            }
+            return Place { base: pl.base, projections: @slice(new_projs, new_len) };
+        }
     }
 
     fn check_assign(

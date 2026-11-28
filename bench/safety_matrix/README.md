@@ -152,12 +152,6 @@ Several design points are worth stating directly:
 
 Every probe in `bench/safety_matrix/probes/` whose expectation is `known_gap` is listed here, and nothing else is; `scripts/check_safety_model.sh` enforces both directions. The safety matrix reports each as a skip while the compiler still accepts it and fails once it does not, so closing a gap means flipping its probe's expectation, removing its entry, and unmarking its row.
 
-- **[`gap_104_owner_in_literal_freed_through_field.zrl`](probes/gap_104_owner_in_literal_freed_through_field.zrl)**: A `Vec` moved into a struct literal beside a view of its buffer (`W { v: v, s: s }`), then freed through the field (`w.v.free()`): the view reads the reused buffer (77 where it held 42). The view's borrow stays on the moved-from local `v`, so a release through `w.v` conflicts with nothing. Route class: an owner moved into an aggregate literal together with a view of what it owns
-- **[`gap_105_owner_in_literal_field_overwritten.zrl`](probes/gap_105_owner_in_literal_field_overwritten.zrl)**: The same with an `Arena` (`Loaded { arena: a, data: d }`), the arena field then overwritten whole: the old arena is dropped and the view faults. Route class: an owner moved into an aggregate literal together with a view of what it owns
-- **[`gap_106_owner_in_literal_moved_view_kept.zrl`](probes/gap_106_owner_in_literal_moved_view_kept.zrl)**: The view copied out (`let x = l.data`), then the struct moved into a callee that drops it: the copy faults. Route class: an owner moved into an aggregate literal together with a view of what it owns
-- **[`gap_107_owner_in_tuple_moved_view_kept.zrl`](probes/gap_107_owner_in_tuple_moved_view_kept.zrl)**: The same with a tuple `(a, d)`. Route class: an owner moved into an aggregate literal together with a view of what it owns
-- **[`gap_108_owner_in_literal_rebound_then_reset.zrl`](probes/gap_108_owner_in_literal_rebound_then_reset.zrl)**: The view copied out, the struct rebound (`let mut m = l`), then `m.arena.reset()`: the copy reads the reset's poison (0xA5; the probe exits 65). Route class: an owner moved into an aggregate literal together with a view of what it owns
-
 No `known_gap` probes remain open: the provenance rules now run by default beside the existing checks, closing all remaining escape, `#[borrows()]` narrowing, and loose raw-pointer store probes.
 
 ---

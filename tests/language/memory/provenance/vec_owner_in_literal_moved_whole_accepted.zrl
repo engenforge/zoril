@@ -1,0 +1,15 @@
+// The same with a `Vec` and a view of its buffer: the buffer does not move with the struct.
+// expected exit 0
+import "vec.zrl";
+use vec::Vec;
+
+struct W { v: Vec<i32>, s: [i32] }
+
+fn main() -> i32 {
+    let mut v: Vec<i32> = Vec.new();
+    v.push(42);
+    let s = v.as_slice();
+    let w = W { v: v, s: s };
+    let x = w;
+    return x.s[0] - 42;
+}

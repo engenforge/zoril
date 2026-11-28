@@ -1,8 +1,7 @@
 // name: A Vec moved into a struct beside a view of its buffer, then freed through the field
-// expected: known_gap
-// gap: an owner moved into a struct, tuple or array literal beside a view of its own storage takes no borrow with it: the view's borrow stays on the moved-from local, so a release, overwrite or move of the aggregate (or of the owner's field in it) conflicts with nothing. Route class: an owner moved into an aggregate literal together with a view of what it owns
-// observed: exit 77
-// The view reads the freed buffer, which the next allocation has reused (77 where it held 42).
+// expected: compile_reject
+// Refused at w.v.free(): moving v into the literal re-roots the view's borrow at w.v, so the release conflicts while w.s is read.
+// Accepted before the rule: the view read the freed buffer, reused by the next allocation (77, not 42).
 import "vec.zrl";
 use vec::Vec;
 

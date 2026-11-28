@@ -1,0 +1,21 @@
+// An arena moved into a struct beside a view into it, and the struct then moved whole into another
+// local: the view's borrow follows the arena to `l.arena`, and moving the value whole carries the
+// views it holds into its own arena's mapping, which does not move with it.
+// expected exit 0
+import "mem.zrl";
+import "vec.zrl";
+use mem::Arena;
+use vec::Vec;
+
+struct Loaded { arena: Arena, data: [u8] }
+
+#[borrows(a)]
+fn fill(a: &Arena, b: u8) -> [u8] { let mut v: Vec<u8> = Vec.new_in(a); v.push(b); return v.as_slice(); }
+
+fn main() -> i32 {
+    let a = Arena.new(4096).unwrap();
+    let d = fill(&a, 7);
+    let l = Loaded { arena: a, data: d };
+    let m = l;
+    return m.data[0] as i32 - 7;
+}
