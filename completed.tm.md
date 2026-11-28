@@ -1,5 +1,19 @@
 # Completed Archive
 
+- [x] +release +AI-D @main Cut v0.2.0 release: build/verify dist tarballs, final release commit, and tag id:bmkh4
+    > **Created:** 2026-11-23
+    > **Branch:** `main`
+    > **Depends:** id:jtk00
+    > **Completed:** 2026-11-28 git:ded90e9
+
+    - **Placed:** directly after id:jtk00 (split from id:jtk00 per the maintainer's request on 2026-11-23).
+    - **Do:** finalize and publish the `v0.2.0` release on `main` (maintainer):
+      1. Make any final release commit if needed.
+      2. Build and verify the release source/binary tarballs (`make dist`, unpack into an empty directory, build and run `make test` from the tarball with no `.git` and `git` off `PATH`).
+      3. Tag `v0.2.0` and publish the release (never push tags from an agent session).
+    - **Checks:** C1 `make dist` produces the release tarball, and building + running `make test` from the unpacked tarball (with no `.git` and `git` off `PATH`) passes, quoting `Total:`. C2 `v0.2.0` release tag created and published by the maintainer.
+    - **Release confirmed (2026-11-28):** the maintainer reports v0.2.0 complete. Checked from this session: the annotated tag `v0.2.0` ("Zoril v0.2.0") exists locally and on `github`, pointing at `ded90e9` (`main`). C1's tarball run was the maintainer's and is not quoted here. Whether the tag is on `hom` was not checked (the remote did not resolve from this host); the maintainer pushes it (`git push hom v0.2.0`).
+
 - [x] +tests +AI-G @main Isolate hardcoded temp paths in tests/stdlib/ against parallel zbuild-diff collisions id:mnszq
     > **Created:** 2026-11-23
     > **Branch:** `main`
