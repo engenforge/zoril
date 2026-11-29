@@ -385,10 +385,11 @@ Open work, in the order it is done, tracked on the orphan `tasks` branch (SPEC-T
       - _C4:_ with the `.zri` writer taken out (`prows = 0`, scratch build, reverted): `[FAIL] interface-attrs: lib_summary's interface lost reset_data's release path`.
       - The fuzz record is stale for this change to `src/`.
 
-- [ ] +safety +AI-D @provenance P3 Release summaries say which field of an argument is released id:yhynn
+- [x] +safety +AI-D @provenance P3 Release summaries say which field of an argument is released id:yhynn
     > **Created:** 2026-11-28
     > **Branch:** `provenance`
     > **Depends:** id:bve6n
+    > **Completed:** 2026-11-29 git:8c733c7
 
     - **Placed:** in `active.tm.md` at the maintainer's request (2026-11-28) to take up after v0.2.0; last: it does not help the app on its own.
     - **Found by:** aquaforge-viewer (an SDL sonar player written in Zoril), building its view chooser against `ded90e9` (v0.2.0). It keeps a recording's scan in one arena and the channel being played in another, and replaces each while the program runs. It worked around the refusals with an `unsafe fn` that resets an arena through its header, as `reset_driver_scratch` in `src/driver/module.zrl` does. Since then the app holds the channel data in an owned `Vec<u8>` (safe today); the recording's arena still needs the `unsafe` reset.
@@ -443,3 +444,5 @@ Open work, in the order it is done, tracked on the orphan `tasks` branch (SPEC-T
       - _C4:_ with the path ignored at the call (`path = 0`, scratch build, reverted): `[FAIL] tests/language/memory/release_path_nested_other_field_accepted.zrl (compile failed)`, `[FAIL] tests/language/memory/release_path_other_field_accepted.zrl (compile failed)`; `build/yhynn/rt.zrl:15:5: error: cannot mutably borrow 'ar' while it is already borrowed`.
       - The `reset_driver_scratch` check: answered above (not possible without a driver refactor, id:0x840).
       - The fuzz record is stale for this change to `src/`.
+    - **C1 restated (2026-11-29, maintainer's decision):** C1 is now "the P3-only test compiles and runs: a view of one field of the argument that reached the holder through a callee (release tier) stays valid across a call whose summary releases only another field". The second half ("the repro compiles once P2 is in") is dropped from this task: the repro is refused by the strict tier at `&mut ar` before any release check runs, which P3 never set out to change, and its second call also needs id:a4rks. The repro, verbatim, moved to id:fvjf1 as the case that decision has to settle. C2-C4 are unchanged.
+    - **Completion (2026-11-29, `8c733c7`):** every check answered under "Check results" above, on `8c733c7` after its last code edit. C1 (restated): met, `release_path_other_field_accepted.zrl` (`// expected exit 0`), `release_path_nested_other_field_accepted.zrl` and `accept_release_path_imported.zrl` (zbuild and whole-program) pass in `make test`: `Total: 4289 run, 4289 passed, 0 failed, 2 skipped (152.8s)`. C2: the five sibling-route tests keep their refusals in the same run. C3: as quoted above, `reject-diff: base verdicts: fresh (no cache)`, 0 newly accepted, 0 newly refused of 69191. C4: as quoted above. This commit changes task files only, so no code run is repeated. The fuzz record is stale for this series' changes to `src/`. As an `+AI-D` task it needs no check-in; the sibling routes were probed (C2) and the repro re-run (the strict-tier finding above).

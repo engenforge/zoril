@@ -66,6 +66,38 @@ Rules id:z0075 deferred: each root is seen today only in the tree's own code (ch
     - **Found by:** id:yhynn (2026-11-29, at `8c733c7`): its repro, `Player { names: fill(&ar.rec, 1), .. }` then `p.reload(&mut ar)`, is refused at `&mut ar` by `check_borrow_creation`: the view of `ar.rec` is a borrow the body makes visibly (§3.1 item 2, first tier), so any `&mut` of an overlapping place conflicts, before any release summary is read. P3 narrowed only the release tier. aquaforge-viewer's player builds its names this way.
     - **Placed:** in `future.tm.md` by the session of id:yhynn: a rule change of the strict tier, the maintainer's to schedule.
     - **The question:** may a visible borrow of `x.f` stay live across a call taking `&mut x` whose summary says it releases only under `x.g` and writes nothing that could drop or overwrite `x.f` whole? That needs a write summary too (a `&mut` callee may assign `x.f = Arena.new(..)`, dropping the arena the view points into, which is a release today only through the drop), and a Rust-like model refuses it. Decide whether the gain (the app's player, any struct of several arenas) is worth a write-path summary; if so, split into the summary and the rule, with the rejection differential.
+    - **The case to settle** (moved from id:yhynn when its C1 was restated, 2026-11-29). Refused at `8c733c7` at both calls (`cannot mutably borrow 'ar' while it is already borrowed`, `note: borrow of 'ar.rec' taken here`); the second `p.reload` also needs id:a4rks. Build with `timeout -k 5s 30s ./build/zbuild -I stdlib --hosted -o build/r r.zrl`:
+
+    ```zoril
+    // Releasing one arena of a struct conflicts with a live view into another arena of the same struct.
+    import "mem.zrl";
+    import "vec.zrl";
+    use mem::Arena;
+    use vec::Vec;
+
+    struct Arenas { rec: Arena, data: Arena }
+    struct Player { names: [u8], data: [u8] }
+
+    #[borrows(a)]
+    fn fill(a: &Arena, b: u8) -> [u8] { let mut v: Vec<u8> = Vec.new_in(a); v.push(b); return v.as_slice(); }
+
+    impl Player {
+        // Drops its view into ar.data, empties ar.data and refills it; self.names (in ar.rec) is untouched.
+        fn reload(self: &mut Player, ar: &mut Arenas) {
+            self.data = "";
+            ar.data.reset();
+            self.data = fill(&ar.data, 2);
+        }
+    }
+
+    fn main() -> i32 {
+        let mut ar = Arenas { rec: Arena.new(4096).unwrap(), data: Arena.new(4096).unwrap() };
+        let mut p = Player { names: fill(&ar.rec, 1), data: "" };
+        p.reload(&mut ar);
+        p.reload(&mut ar);
+        return (p.names[0] + p.data[0]) as i32 - 3;
+    }
+    ```
 
 - [ ] +safety +AI-D @provenance The clears fact per released path: a callee clears only the fields that may hold views of what it releases id:a4rks
     > **Created:** 2026-11-29
