@@ -1,0 +1,36 @@
+// The arena bound by a match arm rather than unwrap(): the sets of the local it is bound to settle on a
+// later pass than the return is first read, so the summary must come from the settled sets, not from
+// what the early passes left in the result (a caller storing the value was refused as "cannot trace").
+// expected exit 0
+import "mem.zrl";
+import "vec.zrl";
+use mem::Arena;
+use vec::Vec;
+struct Loaded { arena: Arena, data: [u8] }
+#[borrows(a)]
+fn fill(a: &Arena, b: u8) -> [u8] {
+    let mut v: Vec<u8> = Vec.new_in(a);
+    v.push(b);
+    return v.as_slice();
+}
+fn load(b: u8) -> Option<Loaded> {
+    let a = match Arena.new(4096) { Result.Ok(a) => a, Result.Err(_) => { return Option.None; } };
+    let d = fill(&a, b);
+    return Option.Some(Loaded { arena: a, data: d });
+}
+
+struct Player { cur: Loaded }
+
+impl Player {
+    fn switch(self: &mut Player, b: u8) {
+        match load(b) { Option.Some(l) => { self.cur = l; }, Option.None => {} }
+    }
+}
+
+fn main() -> i32 {
+    let first = match load(1) { Option.Some(l) => l, Option.None => { return 1; } };
+    let mut p = Player { cur: first };
+    p.switch(2);
+    p.switch(7);
+    return p.cur.data[0] as i32 - 7;
+}

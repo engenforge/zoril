@@ -11028,15 +11028,22 @@ pub fn compute_origins_zir(
     os_dead_inits(&mut c, module, func);
     let ret = 2 as usize * nl;
     let mut more = true;
+    let mut settled = false;
     while more {
         c.changed = false;
         c.passes = c.passes + 1 as u32;
         c.unknown_calls = 0 as u32;
         os_pass(&mut c, module, table, func, ret);
         more = c.changed;
-        // One more pass over the settled sets applies the rules (§3); it changes no set.
-        if !more && c.rules != PROVENANCE_OFF && !c.checking {
-            c.checking = true;
+        // One more pass over the settled sets applies the rules (§3) and rebuilds the result's sets,
+        // which the summary is read from; it changes no other set. The result's sets grow pass by
+        // pass, and os_drop_owned_frames takes out less on a pass where an owner's sets have not
+        // settled yet (an arena bound in a later block), so what an early pass left in stays wrong.
+        if !more && !settled {
+            settled = true;
+            os_clear(&mut c, ret);
+            os_clear(&mut c, ret + 1 as usize);
+            c.checking = c.rules != PROVENANCE_OFF;
             c.unknown_calls = 0 as u32;
             os_pass(&mut c, module, table, func, ret);
         }
