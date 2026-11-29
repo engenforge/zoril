@@ -3354,6 +3354,12 @@ impl ZirVerifier {
             if state.borrows[bi].base.base == op.base {
                 let mut nb = state.borrows[bi];
                 nb.base = self.place_joined(to, nb.base.projections);
+                // The aggregate's borrow of its own owner guards only a release of it: a `&mut`
+                // that releases nothing leaves its views valid, and a release through one is
+                // refused by type (owner_frozen_by), in the caller and in the callee.
+                if nb.borrower == to.base {
+                    nb.release_only = true;
+                }
                 state.borrows.set(bi, nb);
             }
             bi = bi + 1 as usize;

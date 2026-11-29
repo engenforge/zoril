@@ -1,0 +1,29 @@
+// A local built from a literal with views of its own arena can be borrowed mutably: its borrow of
+// its own owner is in the release tier, and a release through the `&mut` is refused by type
+// (doc/design/provenance.md §3, _A release of an owner beside its views_).
+// expected exit 0
+import "mem.zrl";
+import "vec.zrl";
+use mem::Arena;
+use vec::Vec;
+
+struct Loaded { arena: Arena, data: [u8] }
+
+#[borrows(a)]
+fn fill(a: &Arena, b: u8) -> [u8] {
+    let mut v: Vec<u8> = Vec.new_in(a);
+    v.push(b);
+    return v.as_slice();
+}
+
+struct Player { cur: Loaded }
+
+fn bump(p: &mut Player) { let n = p.cur.data.len; if n == 0 as usize { return; } }
+
+fn main() -> i32 {
+    let a = Arena.new(4096).unwrap();
+    let d = fill(&a, 5);
+    let mut p = Player { cur: Loaded { arena: a, data: d } };
+    bump(&mut p);
+    return p.cur.data[0] as i32 - 5;
+}

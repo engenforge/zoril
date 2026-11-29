@@ -1,0 +1,15 @@
+// A local built from a Vec and its own view is pushed into: `push` keeps the old buffer, so the
+// views stay valid (doc/design/provenance.md §3, _A release of an owner beside its views_).
+// expected exit 0
+import "vec.zrl";
+use vec::Vec;
+struct VL { v: Vec<u8>, s: [u8] }
+fn main() -> i32 {
+    let mut v: Vec<u8> = Vec.new();
+    v.push(4);
+    let s = v.as_slice();
+    let mut w = VL { v: v, s: s };
+    let mut i = 0;
+    while i < 100 { w.v.push(9); i = i + 1; }
+    return w.s[0] as i32 - 4;
+}
