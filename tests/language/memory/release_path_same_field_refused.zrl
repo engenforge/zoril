@@ -1,0 +1,28 @@
+// The released path `ar.data` is the field a held view points into: still a conflict.
+// EXPECT: cannot mutably borrow 'ar' while it is already borrowed
+// expected compile fail
+import "mem.zrl";
+import "vec.zrl";
+use mem::Arena;
+use vec::Vec;
+
+struct Arenas { rec: Arena, data: Arena }
+struct Player { names: [u8], data: [u8] }
+
+#[borrows(a)]
+fn fill(a: &Arena, b: u8) -> [u8] {
+    let mut v: Vec<u8> = Vec.new_in(a);
+    v.push(b);
+    return v.as_slice();
+}
+fn set_names(p: &mut Player, a: &Arena) { p.names = fill(a, 1); }
+fn set_data(p: &mut Player, a: &Arena) { p.data = fill(a, 2); }
+fn reset_data(ar: &mut Arenas) { ar.data.reset(); }
+
+fn main() -> i32 {
+    let mut ar = Arenas { rec: Arena.new(4096).unwrap(), data: Arena.new(4096).unwrap() };
+    let mut p = Player { names: "", data: "" };
+    set_data(&mut p, &ar.data);
+    reset_data(&mut ar);
+    return p.data[0] as i32 - 2;
+}

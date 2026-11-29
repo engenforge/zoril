@@ -1454,6 +1454,34 @@ impl ZirVerifier {
         return self.place_in_arena(&cur, false);
     }
 
+    // PL with the fields of PATH (os_note_release_path's encoding) appended, in the scratch arena;
+    // PL itself where its type does not let the path be read, which is the whole place.
+    // SAFETY: the result is scratch-arena data, reset only once the verifier is gone.
+    #[unsafe(borrows())]
+    fn place_with_path(self: &mut ZirVerifier, pl: &Place, path: u64, locals: [Local]) -> Place {
+        let n = os_path_len(path) as usize;
+        if n == 0 as usize { return *pl; }
+        let total = pl.projections.len + n;
+        let new_projs = unsafe {
+            zoril_allocator_alloc(self.arena, (total * sizeof(Projection)) as u64)
+        } as *mut Projection;
+        // SAFETY: NEW_PROJS was just allocated above with room for TOTAL projections.
+        let dst = unsafe { @slice(new_projs, total) };
+        let mut k = 0 as usize;
+        while k < pl.projections.len { dst[k] = pl.projections[k]; k = k + 1 as usize; }
+        let mut ty = self.get_place_type(pl, locals);
+        let mut s = 0 as u64;
+        while s < n as u64 {
+            let (name, fty) = os_struct_field_at(self.zil_module, ty, os_path_step(path, s));
+            if name == 0 as u32 { return *pl; }
+            dst[k] = Projection.Field(name);
+            k = k + 1 as usize;
+            ty = fty;
+            s = s + 1 as u64;
+        }
+        return Place { base: pl.base, projections: dst };
+    }
+
     // PL, with one more `Deref` projection when DEREF, its projections copied into the verifier's
     // scratch arena, so the result does not point into the verifier.
     // SAFETY: the result is scratch-arena data, reset only once the verifier is gone.
@@ -4277,17 +4305,41 @@ impl ZirVerifier {
         env_only: bool,
         clears: u64,
         all_args: [Place],
+        path: u64,
         span: Span,
         state: &ZirAnalysisState,
         locals: [Local],
         func: &ZirFunction
     ) {
         if arg.base == 0 as u32 { return; }
+        // The place the callee releases: the argument's referent, narrowed by the callee's released
+        // field path (os_note_release_path) when the argument is a bare `&`/`&mut` of a place; the
+        // release reaches only that place and what is reached through it.
+        let none = Place { base: 0 as u32, projections: @slice(0 as *mut Projection, 0 as usize) };
+        let mut referent = none;
+        if path != 0 as u64 && arg.projections.len == 0 as usize {
+            let mut direct = 0 as usize;
+            let mut ri = 0 as usize;
+            while ri < state.borrows.len() {
+                let rb = state.borrows[ri];
+                if rb.borrower == arg.base && rb.direct {
+                    direct = direct + 1 as usize;
+                    referent = self.place_with_path(&rb.base, path, locals);
+                }
+                ri = ri + 1 as usize;
+            }
+            if direct != 1 as usize { referent = none; }
+        }
         if !env_only {
             let mut ai = 0 as usize;
             while ai < state.borrows.len() {
                 let ab = state.borrows[ai];
                 if ab.borrower == arg.base && (ab.direct || !ab.derived) {
+                    let released = if ab.direct && referent.base != 0 as u32 {
+                        referent
+                    } else {
+                        ab.base
+                    };
                     let mut bi = 0 as usize;
                     while bi < state.borrows.len() {
                         let b = &state.borrows[bi];
@@ -4295,7 +4347,7 @@ impl ZirVerifier {
                             && b.borrower != arg.base
                             && !self.held_by_cleared(b.borrower, clears, all_args, state)
                             && self.borrow_counts(b, state, locals)
-                            && self.places_overlap(&ab.base, &b.base) {
+                            && self.places_overlap(&released, &b.base) {
                             let is_exempt = exempt_epoch != 0 as u32
                                 && !b.is_mut
                                 && b.epoch < exempt_epoch;
@@ -4355,8 +4407,13 @@ impl ZirVerifier {
                 && b.borrower != arg.base
                 && self.borrow_counts(b, state, locals)
                 && !self.held_by_cleared(b.borrower, clears, all_args, state) {
-                let mut hits = os_has_frame(unsafe { &*self.origins }, tr, b.base.base as usize);
-                if !hits {
+                let mut hits = if referent.base != 0 as u32 && b.base.base == referent.base {
+                    self.places_overlap(&referent, &b.base)
+                } else {
+                    os_has_frame(unsafe { &*self.origins }, tr, b.base.base as usize)
+                };
+                let narrowed = referent.base != 0 as u32 && b.base.base == referent.base;
+                if !hits && !narrowed {
                     let mut pi = 0 as usize;
                     while pi < (*func).params.len {
                         if (*func).params[pi].id == b.base.base {
@@ -4406,12 +4463,15 @@ impl ZirVerifier {
             let bit = if k < 63 as usize { k } else { 63 as usize };
             if (cal_releases >> (bit as u64)) & 1 as u64 != 0 as u64 {
                 let clears = self.callee_clears(fn_id, k);
+                let sret_name = self.intern_table.intern("__sret");
+                let path = os_callee_release_path(self.zil_module, fn_id, k, sret_name);
                 self.check_arg_release(
                     &args[k],
                     exempt_epoch,
                     false,
                     clears,
                     args,
+                    path,
                     span,
                     state,
                     locals,
@@ -4424,6 +4484,7 @@ impl ZirVerifier {
                     true,
                     0 as u64,
                     args,
+                    0 as u64,
                     span,
                     state,
                     locals,
@@ -4515,6 +4576,7 @@ impl ZirVerifier {
                         !is_rel,
                         0 as u64,
                         args,
+                        0 as u64,
                         span,
                         state,
                         locals,
@@ -4531,6 +4593,7 @@ impl ZirVerifier {
                 env_only_callee,
                 0 as u64,
                 args,
+                0 as u64,
                 span,
                 state,
                 locals,
@@ -10666,6 +10729,21 @@ fn os_struct_field(module: &ILModule, ty: u32, name: u32) -> (u32, u32) {
         }
     }
     return (0xffffffff as u32, 0 as u32);
+}
+
+// The name and type of the field at position FI of struct type TY; name 0 when there is none.
+fn os_struct_field_at(module: &ILModule, ty: u32, fi: u64) -> (u32, u32) {
+    if ty == 0 as u32 || ty as usize > module.types.len() { return (0 as u32, 0 as u32); }
+    if let ILType.User(u) = module.types[ty as usize - 1 as usize].def {
+        if u.id != 0xffffffff as u32 && (u.id as usize) < module.typedefs.len() {
+            if let ILTypeDef.Struct(st) = module.typedefs[u.id as usize] {
+                if (fi as usize) < st.fields.len {
+                    return (st.fields[fi as usize].name, st.fields[fi as usize].ty);
+                }
+            }
+        }
+    }
+    return (0 as u32, 0 as u32);
 }
 
 // The path a callee's summary gives the release of its argument K: none (the whole argument) for
