@@ -1,7 +1,7 @@
 // name: An owner field reset through a &mut parameter, then the value's own view read
-// expected: known_gap
-// gap: a value that owns an arena together with views into it (`Loaded { arena: Arena, data: [u8] }`, returned whole by `load`) holds no borrow of its own arena field, so resetting or overwriting that field, through the value or through a `&mut` reference to it, conflicts with nothing and the views it still holds read reused or unmapped memory. Route class: a release of the owner field of an aggregate that holds views into the owner's storage
-// observed: exit 2
+// expected: compile_reject
+// Refused at `l.arena.reset()`: `l` holds a view field beside the arena it releases, which may point into the arena, and `l` is reached through a `&mut` parameter, so the value outlives the call.
+// Accepted before the rule (at 2b8dcfc): exit 2 (the view read 9, the reset arena's new contents, where it held 7).
 import "mem.zrl";
 import "vec.zrl";
 use mem::Arena;
@@ -10,7 +10,11 @@ use vec::Vec;
 struct Loaded { arena: Arena, data: [u8] }
 
 #[borrows(a)]
-fn fill(a: &Arena, b: u8) -> [u8] { let mut v: Vec<u8> = Vec.new_in(a); v.push(b); return v.as_slice(); }
+fn fill(a: &Arena, b: u8) -> [u8] {
+    let mut v: Vec<u8> = Vec.new_in(a);
+    v.push(b);
+    return v.as_slice();
+}
 
 fn load(b: u8) -> Loaded {
     let a = Arena.new(4096).unwrap();

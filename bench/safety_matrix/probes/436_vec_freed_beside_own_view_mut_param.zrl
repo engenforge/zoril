@@ -1,0 +1,21 @@
+// name: A Vec freed through a &mut parameter beside its own view, then the view read
+// expected: compile_reject
+// Refused at `x.v.free()`: `x` holds a view field beside the Vec it releases and is reached through a `&mut` parameter.
+// Accepted before the rule (at 2b8dcfc): SIGSEGV (the view read the freed buffer).
+import "vec.zrl";
+use vec::Vec;
+
+struct VL { v: Vec<u8>, s: [u8] }
+
+fn free_then_read(x: &mut VL) -> i32 {
+    x.v.free();
+    return x.s[0] as i32;
+}
+
+fn main() -> i32 {
+    let mut v: Vec<u8> = Vec.new();
+    v.push(4);
+    let s = v.as_slice();
+    let mut w = VL { v: v, s: s };
+    return free_then_read(&mut w) - 4;
+}

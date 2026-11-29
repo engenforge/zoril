@@ -3089,6 +3089,239 @@ impl ZirVerifier {
         }
     }
 
+    // The aggregate that freezes the owner at PL, or a place of base 0 for none
+    // (doc/design/provenance.md §3, _A value that owns its views' storage_). An aggregate holding
+    // an owner in place beside a view field may hold views into the owner's storage, and neither
+    // its type nor its borrows can say which: a value returned whole holds no borrow of its own
+    // owner. So a release of the owner (a call that releases it, an overwrite that drops it) is
+    // refused while such an aggregate holds it; replacing the aggregate whole replaces its views
+    // with it, and an operation that leaves the owner's storage valid (`push`) is not a release.
+    // A reference
+    // or raw pointer on the way ends what holds the owner in place (a box does not); behind one,
+    // only an aggregate the move type test clears counts, as for borrow_view_owner.
+    #[borrows()]
+    fn owner_frozen_by(self: &mut ZirVerifier, pl: &Place, locals: [Local]) -> Place {
+        let none = Place { base: 0 as u32, projections: @slice(0 as *mut Projection, 0 as usize) };
+        if pl.base == 0 as u32 || pl.projections.len == 0 as usize { return none; }
+        let ty = self.get_place_type(pl, locals);
+        if ty == 0 as u32 || !self.type_owns_storage(ty, 0 as usize) { return none; }
+        let arena = os_arena_inline(self.zil_module, self.intern_table, ty, 0 as usize);
+        let mut found = none;
+        let mut behind = false;
+        let mut prefix = Place {
+            base: pl.base,
+            projections: @slice(0 as *mut Projection, 0 as usize)
+        };
+        let mut k = 0 as usize;
+        while k < pl.projections.len {
+            let step = pl.projections[k];
+            let mut pty = self.get_place_type(&prefix, locals);
+            let mut crossed = false;
+            let mut hops = 0 as usize;
+            while pty != 0 as u32 && hops < 8 as usize {
+                let tag = self.type_decl_copy(pty).def.get_tag();
+                if tag == ILTYPE_PTR
+                    || tag == ILTYPE_PTRMUT
+                    || tag == ILTYPE_RAWPTR
+                    || tag == ILTYPE_RAWPTRMUT {
+                    crossed = true;
+                } else if tag != ILTYPE_BOXED && tag != ILTYPE_BOXEDMUT {
+                    break;
+                }
+                pty = os_pointee(self.zil_module, pty);
+                hops = hops + 1 as usize;
+            }
+            if crossed {
+                found = none;
+                behind = true;
+            }
+            let deref = step.get_tag() == PROJ_DEREF;
+            if !deref
+                && found.base == 0 as u32
+                && pty != 0 as u32
+                && self.is_owning_aggregate(pty)
+                && (!behind || self.views_stay_valid_moved(pty, 0 as usize))
+                && self.holds_view_beside(pty, step, arena) {
+                found = prefix;
+            }
+            prefix = self.place_with(&prefix, step);
+            k = k + 1 as usize;
+        }
+        return found;
+    }
+
+    // Whether aggregate TY holds a view outside the part STEP selects: another field of a struct,
+    // another element of a tuple; for an array or an enum, whose parts the step cannot tell
+    // apart, anywhere in TY. ARENA: the released owner holds an arena (is_view_holder).
+    fn holds_view_beside(self: &mut ZirVerifier, ty: u32, step: Projection, arena: bool) -> bool {
+        let p_ty = self.type_decl_copy(ty);
+        let tag = p_ty.def.get_tag();
+        if tag == ILTYPE_TUPLE && step.get_tag() == PROJ_TUPLEINDEX {
+            let elems = p_ty.def.get_Tuple();
+            let mut i = 0 as usize;
+            while i < elems.len {
+                if i != step.get_Field() as usize
+                    && self.is_view_holder(elems[i], arena, 0 as usize) {
+                    return true;
+                }
+                i = i + 1 as usize;
+            }
+            return false;
+        }
+        if tag == ILTYPE_USER && step.get_tag() == PROJ_FIELD {
+            let uid = p_ty.def.get_User().id;
+            if uid != 0xffffffff as u32 && (uid as usize) < self.zil_module.typedefs.len() {
+                let p_def = self.zil_module.typedefs[uid as usize];
+                if p_def.get_tag() == IL_TYPEDEF_STRUCT {
+                    for f in p_def.get_Struct().fields {
+                        if f.name != step.get_Field()
+                            && self.is_view_holder(f.ty, arena, 0 as usize) {
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+            }
+        }
+        return self.is_view_holder(ty, arena, 0 as usize);
+    }
+
+    // Whether a value of type TY can hold a view: a reference or a slice, as for
+    // borrow_view_owner (a raw pointer carries no promise about what it points to, and a `fn`
+    // value points into its own environment). Beside an arena (ARENA) a standard owner counts
+    // whole, since its buffer and its `anchor` may be in that arena; beside a heap owner only its
+    // elements can view the owner's buffer. An unknown type counts.
+    fn is_view_holder(self: &mut ZirVerifier, ty: u32, arena: bool, depth: usize) -> bool {
+        if ty == 0 as u32 || depth > 16 as usize { return true; }
+        let p_ty = self.type_decl_copy(ty);
+        let tag = p_ty.def.get_tag();
+        if tag == ILTYPE_FN { return false; }
+        if arena { return self.zil_module.type_holds_reference_no_pointer(ty, 0 as usize); }
+        if tag == ILTYPE_PTR || tag == ILTYPE_PTRMUT || tag == ILTYPE_SLICE { return true; }
+        if tag == ILTYPE_PRIMITIVE
+            || tag == ILTYPE_RAWPTR
+            || tag == ILTYPE_RAWPTRMUT
+            || tag == ILTYPE_FD
+            || tag == ILTYPE_IORING {
+            return false;
+        }
+        if tag == ILTYPE_BOXED {
+            return self.is_view_holder(p_ty.def.get_Boxed(), arena, depth + 1 as usize);
+        }
+        if tag == ILTYPE_BOXEDMUT {
+            return self.is_view_holder(p_ty.def.get_BoxedMut(), arena, depth + 1 as usize);
+        }
+        if tag == ILTYPE_ARRAY {
+            return self.is_view_holder(p_ty.def.get_Array().element, arena, depth + 1 as usize);
+        }
+        if tag == ILTYPE_TUPLE {
+            for e in p_ty.def.get_Tuple() {
+                if self.is_view_holder(*e, arena, depth + 1 as usize) { return true; }
+            }
+            return false;
+        }
+        if tag != ILTYPE_USER { return true; }
+        let user = p_ty.def.get_User();
+        if self.is_collection_type_name(user.name)
+            || type_name_is(self.intern_table.lookup(user.name), "Arena") {
+            for a in user.type_args {
+                if self.is_view_holder(*a, arena, depth + 1 as usize) { return true; }
+            }
+            return false;
+        }
+        if user.id == 0xffffffff as u32 || user.id as usize >= self.zil_module.typedefs.len() {
+            return true;
+        }
+        let p_def = self.zil_module.typedefs[user.id as usize];
+        if p_def.get_tag() == IL_TYPEDEF_STRUCT {
+            for f in p_def.get_Struct().fields {
+                if self.is_view_holder(f.ty, arena, depth + 1 as usize) { return true; }
+            }
+            return false;
+        }
+        if p_def.get_tag() == IL_TYPEDEF_ENUM {
+            for v in p_def.get_Enum().variants {
+                if v.payload != 0 as u32
+                    && self.is_view_holder(v.payload, arena, depth + 1 as usize) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        return true;
+    }
+
+    // Refuses a release of PL (a call that releases it, an overwrite that drops it) when an
+    // aggregate holding the released owner in place also holds views (owner_frozen_by). What is
+    // released is PL itself, and, when PL is reached through a local holding a reference, the
+    // places that local borrows (`let r = &mut l.arena; r.reset()`).
+    fn check_release_frozen(
+        self: &mut ZirVerifier,
+        what: [u8],
+        pl: &Place,
+        span: Span,
+        state: &ZirAnalysisState,
+        locals: [Local]
+    ) -> bool {
+        if pl.base == 0 as u32 { return false; }
+        let holder = self.owner_frozen_by(pl, locals);
+        if holder.base != 0 as u32 && self.holder_may_be_read(&holder, locals) {
+            self.report_owner_frozen(what, pl, &holder, span, locals);
+            return true;
+        }
+        if (pl.base as usize) > locals.len
+            || !self.is_pointer_like_type(locals[pl.base as usize - 1 as usize].ty) {
+            return false;
+        }
+        let mut ai = 0 as usize;
+        while ai < state.borrows.len() {
+            let ab = state.borrows[ai];
+            if ab.borrower == pl.base && ab.is_mut && (ab.direct || !ab.derived) {
+                let h = self.owner_frozen_by(&ab.base, locals);
+                if h.base != 0 as u32 && self.holder_may_be_read(&h, locals) {
+                    self.report_owner_frozen(what, &ab.base, &h, span, locals);
+                    return true;
+                }
+            }
+            ai = ai + 1 as usize;
+        }
+        return false;
+    }
+
+    // Whether the views HOLDER holds may still be read after this point: always behind a
+    // pointer, whose referent outlives the frame; for a local of this frame, while it is live
+    // (a release after its last use leaves views nobody reads, and a whole overwrite is no use).
+    fn holder_may_be_read(self: &mut ZirVerifier, holder: &Place, locals: [Local]) -> bool {
+        if (holder.base as usize) > locals.len { return true; }
+        if self.is_pointer_like_type(locals[holder.base as usize - 1 as usize].ty) { return true; }
+        for p in holder.projections {
+            if p.get_tag() == PROJ_DEREF { return true; }
+        }
+        return self.is_live(holder.base);
+    }
+
+    fn report_owner_frozen(
+        self: &mut ZirVerifier,
+        what: [u8],
+        place: &Place,
+        holder: &Place,
+        span: Span,
+        locals: [Local]
+    ) {
+        self.had_error = true;
+        if !self.reporting_enabled { return; }
+        self.reject_via = self.reject_via | self.cur_rv | self.cur_stmt | self.cur_term;
+        diag_start(self.diag_file(), span, "error");
+        eprint(what);
+        eprint(" '");
+        self.write_place_path(place, locals);
+        eprint("': '");
+        self.write_place_path(holder, locals);
+        eprint("' holds views beside it that may point into its storage; replace '");
+        self.write_place_path(holder, locals);
+        eprint("' whole instead\n");
+    }
+
     // Whether TY is a struct, tuple, array or enum that owns storage, other than a standard owner.
     fn is_owning_aggregate(self: &mut ZirVerifier, ty: u32) -> bool {
         let tag = self.type_decl_copy(ty).def.get_tag();
@@ -3383,6 +3616,10 @@ impl ZirVerifier {
                 );
                 return;
             }
+        }
+        if overwrites_owner
+            && self.check_release_frozen("cannot overwrite", place, span, &*state, locals) {
+            return;
         }
         if place.projections.len == 0 as usize {
             self.propagate_borrow(rv, state, place.base, locals);
@@ -3930,6 +4167,7 @@ impl ZirVerifier {
                 }
                 ai = ai + 1 as usize;
             }
+            if self.check_release_frozen("cannot release", arg, span, state, locals) { return; }
         }
         if self.origins as usize == 0 as usize { return; }
         let c: &mut OriginSets = unsafe { &mut *self.origins };

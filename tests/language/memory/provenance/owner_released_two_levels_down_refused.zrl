@@ -1,0 +1,30 @@
+// A release of an owner beside views that may point into it (doc/design/provenance.md §3, _A
+// release of an owner beside its views_): the value two structs deep.
+// EXPECT: holds views beside it that may point into its storage
+// expected compile fail
+import "mem.zrl";
+import "vec.zrl";
+use mem::Arena;
+use vec::Vec;
+
+struct Loaded { arena: Arena, data: [u8] }
+
+#[borrows(a)]
+fn fill(a: &Arena, b: u8) -> [u8] {
+    let mut v: Vec<u8> = Vec.new_in(a);
+    v.push(b);
+    return v.as_slice();
+}
+fn load(b: u8) -> Loaded {
+    let a = Arena.new(4096).unwrap();
+    let d = fill(&a, b);
+    return Loaded { arena: a, data: d };
+}
+struct Player { cur: Loaded }
+struct Game { p: Player, n: i32 }
+fn main() -> i32 {
+    let mut g = Game { p: Player { cur: load(7) }, n: 0 };
+    g.p.cur.arena.reset();
+    let _w = fill(&g.p.cur.arena, 9);
+    return g.p.cur.data[0] as i32 - 7;
+}

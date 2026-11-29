@@ -152,10 +152,6 @@ Several design points are worth stating directly:
 
 Every probe in `bench/safety_matrix/probes/` whose expectation is `known_gap` is listed here, and nothing else is; `scripts/check_safety_model.sh` enforces both directions. The safety matrix reports each as a skip while the compiler still accepts it and fails once it does not, so closing a gap means flipping its probe's expectation, removing its entry, and unmarking its row.
 
-- **[`gap_111_owner_field_reset_through_mut_param_view_read.zrl`](probes/gap_111_owner_field_reset_through_mut_param_view_read.zrl)**: A value that owns an arena with views into it, returned whole by a call (`load`), handed to a callee as `&mut Loaded`, which resets `l.arena`, refills it and reads `l.data`: the view reads the reset arena's new contents (exit 2: 9 where it held 7). The value holds no borrow of its own arena field, so the reset conflicts with nothing. Route class: a release of the owner field of an aggregate that holds views into the owner's storage
-- **[`gap_112_owner_field_overwritten_through_mut_param_view_read.zrl`](probes/gap_112_owner_field_overwritten_through_mut_param_view_read.zrl)**: The same value inside a `Player`, its arena field overwritten through `&mut Player` (`p.cur.arena = Arena.new(..)`, which drops the old arena), then `p.cur.data` read: the view reads the unmapped arena (SIGSEGV). Route class: a release of the owner field of an aggregate that holds views into the owner's storage
-- **[`gap_113_owner_field_reset_in_local_view_read.zrl`](probes/gap_113_owner_field_reset_in_local_view_read.zrl)**: The same reset in one body, on a local bound to the call's result (`let mut l = load(7); l.arena.reset();`), then `l.data` read (exit 2). Route class: a release of the owner field of an aggregate that holds views into the owner's storage
-
 No `known_gap` probes remain open: the provenance rules now run by default beside the existing checks, closing all remaining escape, `#[borrows()]` narrowing, and loose raw-pointer store probes.
 
 ---

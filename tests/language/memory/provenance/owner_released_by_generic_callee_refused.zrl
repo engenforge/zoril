@@ -1,0 +1,30 @@
+// A release of an owner beside views that may point into it (doc/design/provenance.md §3, _A
+// release of an owner beside its views_): a callee that resets the `&mut Arena` it is given.
+// EXPECT: holds views beside it that may point into its storage
+// expected compile fail
+import "mem.zrl";
+import "vec.zrl";
+use mem::Arena;
+use vec::Vec;
+
+struct Loaded { arena: Arena, data: [u8] }
+
+#[borrows(a)]
+fn fill(a: &Arena, b: u8) -> [u8] {
+    let mut v: Vec<u8> = Vec.new_in(a);
+    v.push(b);
+    return v.as_slice();
+}
+fn load(b: u8) -> Loaded {
+    let a = Arena.new(4096).unwrap();
+    let d = fill(&a, b);
+    return Loaded { arena: a, data: d };
+}
+struct Player { cur: Loaded }
+fn rr(a: &mut Arena) { a.reset(); }
+fn main() -> i32 {
+    let mut l = load(7);
+    rr(&mut l.arena);
+    let _w = fill(&l.arena, 9);
+    return l.data[0] as i32 - 7;
+}
