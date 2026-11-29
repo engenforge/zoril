@@ -366,10 +366,11 @@ Open work, in the order it is done, tracked on the orphan `tasks` branch (SPEC-T
       - aquaforge-viewer's recording reset can drop its `unsafe` only where its method clears every view field of the receiver first (the fact is by type); a receiver that also keeps views into another arena needs P3 and is still refused.
       - The fuzz record is stale for this change to `src/`.
 
-- [ ] +safety +AI-D @provenance P3a The released field path of a release summary: computed, printed and carried in the .zri (no verdict changes) id:bve6n
+- [x] +safety +AI-D @provenance P3a The released field path of a release summary: computed, printed and carried in the .zri (no verdict changes) id:bve6n
     > **Created:** 2026-11-29
     > **Branch:** `provenance`
     > **Depends:** id:w85be
+    > **Completed:** 2026-11-29 git:b5e9d53
 
     - **Split from:** id:yhynn (2026-11-29), whose payload has the mechanism: a released field path per parameter, more than one session with the caller's use and its differential.
     - **Placed:** directly before id:yhynn, which it blocks. Moved there by the session that created it; no existing task moved. It depends on id:w85be since id:yhynn's repro needs P2.
@@ -377,6 +378,12 @@ Open work, in the order it is done, tracked on the orphan `tasks` branch (SPEC-T
     - **Checks:** C1 `--emit-origins` of id:yhynn's repro prints `releases 1 .data` for `reload`, and the whole parameter for a callee releasing `ar.data` on one path and `ar.rec` on another. C2 a round-trip test in `tests/modular/iface_attrs/`. C3 `make test` and `REJECT_DIFF_NO_CACHE=1 make preflight-changed` with `0 newly accepted` and `0 newly refused`. C4 with the `.zri` writer taken out, C2 fails.
     - **Implementation (2026-11-29, `b5e9d53` on `provenance`):** `os_note_release_path` after each `os_add_releases` of a body release (in `os_call`, and in `os_unknown_call_effects` with no callee path); `os_release_place` traces the argument to a `&`/`&mut` parameter plus field steps through single-`&`-definition temporaries (`OriginSets.ref_def`, `os_ref_defs`), and `os_callee_release_path` appends the callee's row. Encoding: length in the low byte, one byte per field position (`os_path_push`, `os_path_common`). Rows `(i, path)` in `ILFunction.os_rel_paths`, joined with the old summary by common prefix in `store_origin_summary`; `.zri` `release_path = i, release_path_of = p` after the clears rows, parsed head now 10 words.
     - **Deviation from C1's wording, decided while building:** the path first came out `.data.header` (`Arena.reset` releases through `(*self).header`), which also changed `releases_vec_and_arena.zrl`'s expected `releases 0` to `.header`. A step into a pointer or slice field now ends the path before it, since a view of what the pointer reaches is borrowed from the value holding it; so `releases 1 .data` as C1 says, and no existing expectation changes. A call through a `fn` value gives the argument's own path (`through_value` gets `.data`): the value releases at most what its argument reaches, so this is the "whole-argument" reading at the value's side.
+    - **Completion (2026-11-29, `b5e9d53` on `provenance`):** runs on `b5e9d53`, after the last edit.
+      - _C1:_ `tests/language/memory/origins/release_field_path.zrl` (`// ORIGINS: Player::reload releases 1 .data`, id:yhynn's `reload`; and `.inner.a` nested, `via` and `wrap` composed through a callee, `twice`, the cycle `sa`/`sb`, `through_value releases 0 .data`) and `release_field_path_whole.zrl` (`split releases 0`, `ar.data` on one branch and `ar.rec` on the other; `both`, `ra`/`rb`): `sh scripts/test_origins.sh` passes every file, `releases_vec_and_arena.zrl` unchanged.
+      - _C2:_ `scripts/test_interface_attrs.sh` 6g: zbuild's `lib_summary` interface has `release_path = 0, release_path_of = 257)` on `reset_data`; `origins_paths_caller.zrl`'s `caller` prints `releases 0 .data` whole-program and imported, `releases 0` with the rows stripped. `[PASS] interface-attrs: ...`.
+      - _C3:_ `make test`: `Total: 4275 run, 4275 passed, 0 failed, 2 skipped (153.2s)`; safety matrix `All probes complete: 551/551 passed. Mismatches: 0`. `REJECT_DIFF_NO_CACHE=1 make preflight-changed PREFLIGHT_BASE=d6892c0`: exit 0; `reject-diff: base verdicts: fresh (no cache); base front end 114 s`, `[PASS] reject-diff: 0 newly accepted (none that must be refused, or all allowed), 0 newly refused, of 69191 programs against d6892c0d2b47d0bf2217abd490176b23b9f70d7f`, "All mutations caught.", `[PASS] fuzz-calibrate: all 23 calibration programs are in their fixed state (21 refused, 2 accepted with one drop)`.
+      - _C4:_ with the `.zri` writer taken out (`prows = 0`, scratch build, reverted): `[FAIL] interface-attrs: lib_summary's interface lost reset_data's release path`.
+      - The fuzz record is stale for this change to `src/`.
 
 - [ ] +safety +AI-D @provenance P3 Release summaries say which field of an argument is released id:yhynn
     > **Created:** 2026-11-28
