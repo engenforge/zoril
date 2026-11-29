@@ -152,6 +152,9 @@ Several design points are worth stating directly:
 
 Every probe in `bench/safety_matrix/probes/` whose expectation is `known_gap` is listed here, and nothing else is; `scripts/check_safety_model.sh` enforces both directions. The safety matrix reports each as a skip while the compiler still accepts it and fails once it does not, so closing a gap means flipping its probe's expectation, removing its entry, and unmarking its row.
 
+- **[`gap_109_view_out_of_by_value_owner_param_dropped.zrl`](probes/gap_109_view_out_of_by_value_owner_param_dropped.zrl)**: A view copied out of a by-value parameter that owns its arena (`let s = l.data` with `l: Loaded { arena: Arena, data: [u8] }`), then the parameter dropped: the view reads the unmapped arena's reused memory (92 where it held 7). The copy takes no borrow of `l`, which holds no recorded borrow of its own. Route class: a view field copied out of an aggregate that owns the view's storage
+- **[`gap_110_view_returned_out_of_by_value_owner_param.zrl`](probes/gap_110_view_returned_out_of_by_value_owner_param.zrl)**: The same view returned (`fn view_of(l: Loaded) -> [u8] { return l.data; }`): the read yields what `l` holds as addresses, not the storage it owns, so the return rule passes and the view outlives the arena (92 where it held 7). Route class: a view field copied out of an aggregate that owns the view's storage
+
 No `known_gap` probes remain open: the provenance rules now run by default beside the existing checks, closing all remaining escape, `#[borrows()]` narrowing, and loose raw-pointer store probes.
 
 ---

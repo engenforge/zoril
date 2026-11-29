@@ -1,0 +1,28 @@
+// name: A view copied out of a by-value parameter that owns its arena, then the parameter dropped
+// expected: known_gap
+// gap: a view copied out of a value that owns storage (`let s = l.data`, `l: Loaded { arena: Arena, data: [u8] }`) takes no borrow of the value when the value holds no recorded borrow (a by-value parameter, a call's result), so dropping, moving or resetting the value conflicts with nothing and the view reads freed memory. Route class: a view field copied out of an aggregate that owns the view's storage
+// observed: exit 92
+import "mem.zrl";
+import "vec.zrl";
+use mem::Arena;
+use vec::Vec;
+
+struct Loaded { arena: Arena, data: [u8] }
+
+#[borrows(a)]
+fn fill(a: &Arena, b: u8) -> [u8] { let mut v: Vec<u8> = Vec.new_in(a); v.push(b); return v.as_slice(); }
+
+fn read_after_drop(l: Loaded) -> i32 {
+    let s = l.data;
+    @drop(l);
+    let junk = Arena.new(4096).unwrap();
+    let w = fill(&junk, 99);
+    return s[0] as i32 + w[0] as i32 - 99;
+}
+
+fn main() -> i32 {
+    let a = Arena.new(4096).unwrap();
+    let d = fill(&a, 7);
+    let l = Loaded { arena: a, data: d };
+    return read_after_drop(l) - 7;
+}
