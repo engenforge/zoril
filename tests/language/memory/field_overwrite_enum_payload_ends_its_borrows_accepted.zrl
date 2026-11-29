@@ -1,0 +1,25 @@
+// The same for an `Option` field whose payload held the view.
+// expected exit 0
+import "mem.zrl";
+import "vec.zrl";
+use mem::Arena;
+use vec::Vec;
+
+#[borrows(a)]
+fn fill(a: &Arena, b: u8) -> [u8] {
+    let mut v: Vec<u8> = Vec.new_in(a);
+    v.push(b);
+    return v.as_slice();
+}
+
+struct P { names: [u8], data: Option<[u8]> }
+fn main() -> i32 {
+    let rec = Arena.new(4096).unwrap();
+    let mut data = Arena.new(4096).unwrap();
+    let mut p = P { names: fill(&rec, 1), data: Option.None };
+    p.data = Option.Some(fill(&data, 2));
+    p.data = Option.None;
+    data.reset();
+    p.data = Option.Some(fill(&data, 2));
+    return p.names[0] as i32 - 1;
+}

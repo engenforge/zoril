@@ -1,0 +1,27 @@
+// Overwriting `p.c.other` ends nothing held through `p.c` as a whole.
+// EXPECT: cannot mutably borrow 'data' while it is already borrowed
+// expected compile fail
+import "mem.zrl";
+import "vec.zrl";
+use mem::Arena;
+use vec::Vec;
+
+#[borrows(a)]
+fn fill(a: &Arena, b: u8) -> [u8] {
+    let mut v: Vec<u8> = Vec.new_in(a);
+    v.push(b);
+    return v.as_slice();
+}
+
+struct C { data: [u8], other: [u8] }
+struct P { names: [u8], c: C }
+fn main() -> i32 {
+    let rec = Arena.new(4096).unwrap();
+    let mut data = Arena.new(4096).unwrap();
+    let mut p = P { names: fill(&rec, 1), c: C { data: "", other: "" } };
+    p.c = C { data: fill(&data, 2), other: "" };
+    p.c.other = "";
+    data.reset();
+    let _w = fill(&data, 9);
+    return (p.names[0] + p.c.data[0]) as i32 - 3;
+}

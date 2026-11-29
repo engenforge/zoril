@@ -1,0 +1,28 @@
+// An overwrite through `&mut p` in a helper ends nothing in the caller (a call summary does not
+// say which views a callee overwrites).
+// EXPECT: cannot mutably borrow 'data' while it is already borrowed
+// expected compile fail
+import "mem.zrl";
+import "vec.zrl";
+use mem::Arena;
+use vec::Vec;
+
+#[borrows(a)]
+fn fill(a: &Arena, b: u8) -> [u8] {
+    let mut v: Vec<u8> = Vec.new_in(a);
+    v.push(b);
+    return v.as_slice();
+}
+
+struct P { names: [u8], data: [u8] }
+fn clear(p: &mut P) { p.data = ""; }
+fn main() -> i32 {
+    let rec = Arena.new(4096).unwrap();
+    let mut data = Arena.new(4096).unwrap();
+    let mut p = P { names: fill(&rec, 1), data: "" };
+    p.data = fill(&data, 2);
+    clear(&mut p);
+    data.reset();
+    p.data = fill(&data, 2);
+    return (p.names[0] + p.data[0]) as i32 - 3;
+}

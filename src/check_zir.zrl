@@ -55,6 +55,10 @@ pub struct ActiveBorrow {
     // Bookkeeping only - no accept/reject decision reads it. `report_borrow_conflict` adds it to
     // the verifier's `reject_via` set, which `--emit-zir-stats` prints.
     pub via: u64,
+    // The field path of BORROWER through which the borrow is held (`[data]` for one inherited by
+    // `p.data = fill(&a, 2)`), empty for the whole local: a whole overwrite of `p.data` ends the
+    // borrows held through it (end_borrows_held_through). Copied to a new holder it is empty again.
+    pub held_via: [Projection],
 }
 
 pub struct EnumPayloadAlias {
@@ -157,6 +161,10 @@ pub struct ZirVerifier {
     pub cur_stmt: u64,
     pub cur_term: u64,
     pub origins: *mut OriginSets,
+    // While a field write `x.f = v` hands v's borrows to x, the holder x and the path `[f]` that
+    // push_borrow records on them (ActiveBorrow.held_via); 0 otherwise.
+    pub held_owner: u32,
+    pub held_path: [Projection],
 }
 
 impl ZirVerifier {
@@ -188,6 +196,8 @@ impl ZirVerifier {
             cur_stmt: 0 as u64,
             cur_term: 0 as u64,
             origins: origins,
+            held_owner: 0 as u32,
+            held_path: @slice(0 as *mut Projection, 0 as usize),
         };
     }
 
@@ -1368,6 +1378,7 @@ impl ZirVerifier {
             release_only: false,
             epoch: self.next_borrow_epoch,
             via: via,
+            held_via: @slice(0 as *mut Projection, 0 as usize),
         });
         // A borrow through an enum payload's address (a pattern binding through a reference,
         // `match e { Q.A(s) => .. }` with `e: &mut Q`) points into the enum the address was taken
@@ -1389,6 +1400,7 @@ impl ZirVerifier {
                 release_only: false,
                 epoch: self.next_borrow_epoch,
                 via: via,
+                held_via: @slice(0 as *mut Projection, 0 as usize),
             });
         }
         self.next_borrow_epoch = self.next_borrow_epoch + 1 as u32;
@@ -2072,7 +2084,11 @@ impl ZirVerifier {
         return state;
     }
 
-    fn push_borrow(self: &ZirVerifier, state: &mut ZirAnalysisState, nb: ActiveBorrow) {
+    fn push_borrow(self: &ZirVerifier, state: &mut ZirAnalysisState, b: ActiveBorrow) {
+        let mut nb = b;
+        if self.held_owner != 0 as u32 && nb.borrower == self.held_owner {
+            nb.held_via = self.held_path;
+        }
         let mut k = 0 as usize;
         while k < state.borrows.len() {
             if state.borrows[k].borrower == nb.borrower
@@ -2084,6 +2100,7 @@ impl ZirVerifier {
                 merged.direct_inner = merged.direct_inner && nb.direct_inner;
                 merged.release_only = merged.release_only && nb.release_only;
                 merged.via = merged.via | nb.via;
+                merged.held_via = self.common_path(merged.held_via, nb.held_via);
                 if nb.epoch > merged.epoch { merged.epoch = nb.epoch; }
                 state.borrows[k] = merged;
                 return;
@@ -2172,6 +2189,7 @@ impl ZirVerifier {
                         release_only: b.release_only || dest_id == OUTSIDE_BORROWER,
                         epoch: self.next_borrow_epoch,
                         via: b.via | rv_bit(rv),
+                        held_via: @slice(0 as *mut Projection, 0 as usize),
                     }
                 );
             }
@@ -2275,6 +2293,7 @@ impl ZirVerifier {
                         release_only: b.release_only || dest == OUTSIDE_BORROWER,
                         epoch: self.next_borrow_epoch,
                         via: b.via | via,
+                        held_via: @slice(0 as *mut Projection, 0 as usize),
                     }
                 );
             }
@@ -2322,6 +2341,7 @@ impl ZirVerifier {
                         release_only: b.release_only || dest == OUTSIDE_BORROWER,
                         epoch: self.next_borrow_epoch,
                         via: b.via | via,
+                        held_via: @slice(0 as *mut Projection, 0 as usize),
                     }
                 );
             }
@@ -2365,6 +2385,7 @@ impl ZirVerifier {
                             release_only: b.release_only || dest == OUTSIDE_BORROWER,
                             epoch: self.next_borrow_epoch,
                             via: b.via | via,
+                            held_via: @slice(0 as *mut Projection, 0 as usize),
                         }
                     );
                 }
@@ -2401,6 +2422,7 @@ impl ZirVerifier {
                         release_only: b.release_only || dest == OUTSIDE_BORROWER,
                         epoch: self.next_borrow_epoch,
                         via: b.via,
+                        held_via: @slice(0 as *mut Projection, 0 as usize),
                     }
                 );
             }
@@ -2443,6 +2465,7 @@ impl ZirVerifier {
                         release_only: b.release_only || dest == OUTSIDE_BORROWER,
                         epoch: self.next_borrow_epoch,
                         via: b.via | via,
+                        held_via: @slice(0 as *mut Projection, 0 as usize),
                     }
                 );
             }
@@ -2481,6 +2504,7 @@ impl ZirVerifier {
                         release_only: b.release_only || dest == OUTSIDE_BORROWER,
                         epoch: self.next_borrow_epoch,
                         via: b.via | via,
+                        held_via: @slice(0 as *mut Projection, 0 as usize),
                     }
                 );
             }
@@ -2534,6 +2558,7 @@ impl ZirVerifier {
                         release_only: b.release_only || dest == OUTSIDE_BORROWER,
                         epoch: self.next_borrow_epoch,
                         via: b.via | via,
+                        held_via: @slice(0 as *mut Projection, 0 as usize),
                     }
                 );
             }
@@ -3518,6 +3543,8 @@ impl ZirVerifier {
         let assigning_the_binding = place.projections.len == 0 as usize;
         if assigning_the_binding {
             self.end_borrow_of(borrower_id, state);
+        } else {
+            self.end_borrows_held_through(place, rv, state, locals);
         }
         self.advance_container_mutation_epoch(place.base, state);
         match *rv {
@@ -3593,7 +3620,9 @@ impl ZirVerifier {
                     // destination's reach (holder one, strict tier) and to the outside holder when
                     // the reach leaves the frame (holder two, release tier; §3.1).
                     if self.place_holds_reference(place, locals) {
+                        self.hold_through(place);
                         self.inherit_rv_borrows(rv, borrower_id, state, locals);
+                        self.held_owner = 0 as u32;
                     }
                 } else if self.place_holds_reference(place, locals) {
                     self.apply_through_pointer_borrows(place, rv, state, locals, true);
@@ -3637,8 +3666,10 @@ impl ZirVerifier {
             // and the old value's borrow is not ended, because the other fields are still live.
             // The copy lands in a field or slot, not in x itself, so it is not a direct borrow.
             if self.place_holds_reference(place, locals) {
+                self.hold_through(place);
                 self.propagate_borrow_direct(rv, state, place.base, locals, false);
                 self.borrow_view_owner(rv, place.base, span, state, locals);
+                self.held_owner = 0 as u32;
             }
         } else {
             if self.place_holds_reference(place, locals) {
@@ -3864,6 +3895,58 @@ impl ZirVerifier {
             }
             bi = bi + 1 as usize;
         }
+    }
+
+    // A whole overwrite of a field of a local (`p.data = ..`, not through a pointer, not an element)
+    // ends the borrows the local holds through that field or a path under it (ActiveBorrow.held_via):
+    // the view they kept alive is gone. Not when RV reads the local itself, whose borrows it would
+    // hand back; a borrow held through the whole local, or through another field, stays. On one
+    // branch only, the other branch's borrow survives the join.
+    fn end_borrows_held_through(
+        self: &mut ZirVerifier,
+        place: &Place,
+        rv: &ZirRvalue,
+        state: &mut ZirAnalysisState,
+        locals: [Local]
+    ) {
+        if place.base == 0 as u32 || place.projections.len == 0 as usize { return; }
+        for p in place.projections {
+            let tag = p.get_tag();
+            if tag != PROJ_FIELD && tag != PROJ_TUPLEINDEX { return; }
+        }
+        if self.place_writes_through_pointer(place, locals) { return; }
+        if (place.base as usize) / 64 as usize >= self.live_words { return; }
+        let bytes = (self.live_words * 8) as u64;
+        let used = unsafe { zoril_allocator_alloc(self.arena, bytes) } as *mut u64;
+        unsafe { memset(used as *mut u8, 0, bytes); }
+        self.rv_uses(rv, used);
+        let w = (place.base as usize) / 64 as usize;
+        let word = unsafe { *((used as usize + w * 8) as *u64) };
+        if (word >> ((place.base as u64) % 64 as u64)) & 1 as u64 != 0 as u64 { return; }
+        let mut i = 0 as usize;
+        while i < state.borrows.len() {
+            let hv = state.borrows[i].held_via;
+            if state.borrows[i].borrower == place.base
+                && hv.len >= place.projections.len
+                && self.common_path(hv, place.projections).len == place.projections.len {
+                state.borrows.remove(i);
+            } else {
+                i = i + 1 as usize;
+            }
+        }
+    }
+
+    // Records PL's local and field path as the holder push_borrow tags (held_owner), when PL is a
+    // field path of the local, with no element or pointer step.
+    fn hold_through(self: &mut ZirVerifier, pl: &Place) {
+        self.held_owner = 0 as u32;
+        if pl.base == 0 as u32 || pl.projections.len == 0 as usize { return; }
+        for p in pl.projections {
+            let tag = p.get_tag();
+            if tag != PROJ_FIELD && tag != PROJ_TUPLEINDEX { return; }
+        }
+        self.held_owner = pl.base;
+        self.held_path = pl.projections;
     }
 
     fn end_borrow_of(self: &mut ZirVerifier, borrower: u32, state: &mut ZirAnalysisState) {
@@ -4441,6 +4524,7 @@ impl ZirVerifier {
                         release_only: true,
                         epoch: b.epoch,
                         via: b.via | via,
+                        held_via: @slice(0 as *mut Projection, 0 as usize),
                     }
                 );
                 if from_contents
@@ -4473,6 +4557,7 @@ impl ZirVerifier {
                                 release_only: true,
                                 epoch: b.epoch,
                                 via: b.via | via,
+                                held_via: @slice(0 as *mut Projection, 0 as usize),
                             }
                         );
                         if b.base.base != 0 as u32 && (b.base.base as usize) <= locals.len {
@@ -4509,6 +4594,7 @@ impl ZirVerifier {
                         release_only: true,
                         epoch: 0 as u32,
                         via: via,
+                        held_via: @slice(0 as *mut Projection, 0 as usize),
                     }
                 );
             }
@@ -5069,6 +5155,7 @@ impl ZirVerifier {
                             merged.direct_inner = merged.direct_inner && b2.direct_inner;
                             merged.release_only = merged.release_only && b2.release_only;
                             merged.via = merged.via | b2.via;
+                            merged.held_via = self.common_path(merged.held_via, b2.held_via);
                             if b2.epoch > merged.epoch { merged.epoch = b2.epoch; }
                             res_ref.borrows[k] = merged;
                             break;
@@ -5088,6 +5175,7 @@ impl ZirVerifier {
                             release_only: b2.release_only,
                             epoch: b2.epoch,
                             via: b2.via,
+                            held_via: b2.held_via,
                         });
                     }
                     l = l + 1 as usize;
@@ -5214,7 +5302,30 @@ impl ZirVerifier {
             && b1.direct == b2.direct
             && b1.direct_inner == b2.direct_inner
             && b1.release_only == b2.release_only
-            && b1.epoch == b2.epoch;
+            && b1.epoch == b2.epoch
+            && self.common_path(b1.held_via, b2.held_via).len == b1.held_via.len
+            && b1.held_via.len == b2.held_via.len;
+    }
+
+    // The longest common prefix of the holder paths A and B: a borrow held through `p.data` on one
+    // path and through all of `p` on another is held through `p` where they meet.
+    #[borrows(a)]
+    fn common_path(self: &ZirVerifier, a: [Projection], b: [Projection]) -> [Projection] {
+        let mut n = 0 as usize;
+        while n < a.len && n < b.len {
+            if !self.projection_equal(&a[n], &b[n]) { break; }
+            n = n + 1 as usize;
+        }
+        if n == a.len { return a; }
+        // SAFETY: n < a.len, so the first n elements of A are inside A's allocation.
+        return unsafe { @slice(a.ptr, n) };
+    }
+
+    fn projection_equal(self: &ZirVerifier, a: &Projection, b: &Projection) -> bool {
+        let tag = a.get_tag();
+        if tag != b.get_tag() { return false; }
+        if tag == PROJ_DEREF { return true; }
+        return a.get_Field() == b.get_Field();
     }
 
     fn borrows_subset(self: &ZirVerifier, a: &Vec<ActiveBorrow>, b: &Vec<ActiveBorrow>) -> bool {

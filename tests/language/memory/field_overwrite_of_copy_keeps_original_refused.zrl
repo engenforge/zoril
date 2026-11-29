@@ -1,0 +1,28 @@
+// Overwriting a field of a copy ends nothing the original still holds.
+// EXPECT: cannot mutably borrow 'data' while it is already borrowed
+// expected compile fail
+import "mem.zrl";
+import "vec.zrl";
+use mem::Arena;
+use vec::Vec;
+
+#[borrows(a)]
+fn fill(a: &Arena, b: u8) -> [u8] {
+    let mut v: Vec<u8> = Vec.new_in(a);
+    v.push(b);
+    return v.as_slice();
+}
+
+struct P { names: [u8], data: [u8] }
+fn main() -> i32 {
+    let rec = Arena.new(4096).unwrap();
+    let mut data = Arena.new(4096).unwrap();
+    let mut p = P { names: fill(&rec, 1), data: "" };
+    p.data = fill(&data, 2);
+    let q = p;
+    let mut r = q;
+    r.data = "";
+    data.reset();
+    let _w = fill(&data, 9);
+    return q.data[0] as i32 - 2;
+}

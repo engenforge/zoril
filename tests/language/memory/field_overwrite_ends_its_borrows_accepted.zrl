@@ -1,0 +1,28 @@
+// A whole overwrite of a field ends the borrows the local holds through it, so the arena the
+// old view pointed into can be reset while another field keeps the local live.
+// expected exit 0
+// Overwriting the field that holds a view does not end the borrow, even in one body.
+import "mem.zrl";
+import "vec.zrl";
+use mem::Arena;
+use vec::Vec;
+
+struct Player { names: [u8], data: [u8] }
+
+#[borrows(a)]
+fn fill(a: &Arena, b: u8) -> [u8] {
+    let mut v: Vec<u8> = Vec.new_in(a);
+    v.push(b);
+    return v.as_slice();
+}
+
+fn main() -> i32 {
+    let rec = Arena.new(4096).unwrap();
+    let mut data = Arena.new(4096).unwrap();
+    let mut p = Player { names: fill(&rec, 1), data: "" };
+    p.data = fill(&data, 2);
+    p.data = "";
+    data.reset();
+    p.data = fill(&data, 2);
+    return (p.names[0] + p.data[0]) as i32 - 3;
+}
