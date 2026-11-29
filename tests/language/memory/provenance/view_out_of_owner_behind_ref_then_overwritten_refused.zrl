@@ -1,0 +1,38 @@
+// A view copied out of a value that owns its arena, behind a `&mut`: overwriting the value whole
+// drops the old arena, so it conflicts while the view is read.
+// EXPECT: because it is borrowed
+// expected compile fail
+import "mem.zrl";
+import "vec.zrl";
+use mem::Arena;
+use vec::Vec;
+
+struct Loaded { arena: Arena, data: [u8] }
+
+#[borrows(a)]
+fn fill(a: &Arena, b: u8) -> [u8] {
+    let mut v: Vec<u8> = Vec.new_in(a);
+    v.push(b);
+    return v.as_slice();
+}
+
+struct Player { cur: Loaded }
+
+fn swap_in(p: &mut Player, l: Loaded) -> i32 {
+    let s = p.cur.data;
+    p.cur = l;
+    return s[0] as i32;
+}
+
+fn run(first: Loaded, next: Loaded) -> i32 {
+    let mut p = Player { cur: first };
+    return swap_in(&mut p, next);
+}
+
+fn main() -> i32 {
+    let a = Arena.new(4096).unwrap();
+    let d = fill(&a, 7);
+    let b = Arena.new(4096).unwrap();
+    let e = fill(&b, 8);
+    return run(Loaded { arena: a, data: d }, Loaded { arena: b, data: e }) - 7;
+}

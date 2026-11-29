@@ -1,0 +1,30 @@
+// A view copied out of a value that owns its arena keeps the value borrowed: resetting the arena
+// field through it conflicts while the view is read.
+// EXPECT: while it is already borrowed
+// expected compile fail
+import "mem.zrl";
+import "vec.zrl";
+use mem::Arena;
+use vec::Vec;
+
+struct Loaded { arena: Arena, data: [u8] }
+
+#[borrows(a)]
+fn fill(a: &Arena, b: u8) -> [u8] {
+    let mut v: Vec<u8> = Vec.new_in(a);
+    v.push(b);
+    return v.as_slice();
+}
+
+fn read_after_reset(l: Loaded) -> i32 {
+    let mut m = l;
+    let s = m.data;
+    m.arena.reset();
+    return s[0] as i32;
+}
+
+fn main() -> i32 {
+    let a = Arena.new(4096).unwrap();
+    let d = fill(&a, 7);
+    return read_after_reset(Loaded { arena: a, data: d }) - 7;
+}

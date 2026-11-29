@@ -2964,6 +2964,7 @@ impl ZirVerifier {
         }
         self.inherit_rv_borrows(rv, local_id, state, locals);
         self.propagate_borrow(rv, state, local_id, locals);
+        self.borrow_view_owner(rv, local_id, span, state, locals);
         let dest = Place { base: local_id, projections: @slice(0 as *mut Projection, 0 as usize) };
         self.move_owner_borrows(rv, &dest, state, locals);
         self.end_rv_temp_borrows(rv, local_id, state, locals);
@@ -3015,6 +3016,92 @@ impl ZirVerifier {
             },
             _ => {},
         }
+    }
+
+    // A view copied out of a value that owns storage (`let s = l.data`, `l: Loaded`) may point
+    // into that storage, carried there by move_owner_borrows or by a call that returned the value
+    // whole, so DEST borrows the value: dropping, moving, resetting or overwriting it while the
+    // view is live conflicts. The value is the outermost aggregate after the read's last pointer
+    // step that owns storage and is not a standard owner (whose elements cannot view its own
+    // buffer, and whose fields are private); an inner aggregate's view may point into an outer
+    // one's owner.
+    fn borrow_view_owner(
+        self: &mut ZirVerifier,
+        rv: &ZirRvalue,
+        dest_id: u32,
+        span: Span,
+        state: &mut ZirAnalysisState,
+        locals: [Local]
+    ) {
+        if dest_id == 0 as u32 || !self.local_holds_reference(dest_id, locals) { return; }
+        let p = match *rv {
+            ZirRvalue.Use(p) => p,
+            _ => { return; },
+        };
+        // A copy within one value (`r.key = r.source_sha`) stays where it was: what the value's
+        // own borrows say about it already covers it.
+        if p.projections.len == 0 as usize || p.base == 0 as u32 || p.base == dest_id {
+            return;
+        }
+        let ty = self.get_place_type(&p, locals);
+        // A view is a reference or a slice: an integer is a count, a raw pointer carries no promise
+        // about what it points to, and a `fn` value points into its own environment.
+        if ty == 0 as u32
+            || self.type_owns_storage(ty, 0 as usize)
+            || self.type_decl_copy(ty).def.get_tag() == ILTYPE_FN
+            || !self.zil_module.type_holds_reference_no_pointer(ty, 0 as usize) {
+            return;
+        }
+        let mut start = 0 as usize;
+        let mut k = 0 as usize;
+        while k < p.projections.len {
+            if let Projection.Deref = p.projections[k] { start = k + 1 as usize; }
+            k = k + 1 as usize;
+        }
+        let mut prefix = Place {
+            base: p.base,
+            projections: @slice(0 as *mut Projection, 0 as usize)
+        };
+        k = 0 as usize;
+        while k < p.projections.len {
+            if k >= start {
+                let pty = self.get_place_type(&prefix, locals);
+                // Behind a pointer only a value the type test clears can hold views of its own
+                // owners (is_borrowed_by_other's carry; a derived view stays with its local).
+                if pty != 0 as u32
+                    && self.is_owning_aggregate(pty)
+                    && (start == 0 as usize || self.views_stay_valid_moved(pty, 0 as usize)) {
+                    self.check_borrow_creation(
+                        &prefix,
+                        false,
+                        span,
+                        state,
+                        locals,
+                        dest_id,
+                        0 as u32,
+                        0 as u32
+                    );
+                    return;
+                }
+            }
+            prefix = self.place_with(&prefix, p.projections[k]);
+            k = k + 1 as usize;
+        }
+    }
+
+    // Whether TY is a struct, tuple, array or enum that owns storage, other than a standard owner.
+    fn is_owning_aggregate(self: &mut ZirVerifier, ty: u32) -> bool {
+        let tag = self.type_decl_copy(ty).def.get_tag();
+        if tag == ILTYPE_TUPLE || tag == ILTYPE_ARRAY {
+            return self.type_owns_storage(ty, 0 as usize);
+        }
+        if tag != ILTYPE_USER { return false; }
+        let user = self.type_decl_copy(ty).def.get_User();
+        if self.is_collection_type_name(user.name)
+            || type_name_is(self.intern_table.lookup(user.name), "Arena") {
+            return false;
+        }
+        return self.type_owns_storage(ty, 0 as usize);
     }
 
     // Re-roots every borrow of the owner OP (a whole local that owns storage, moved) at TO.
@@ -3299,6 +3386,7 @@ impl ZirVerifier {
         }
         if place.projections.len == 0 as usize {
             self.propagate_borrow(rv, state, place.base, locals);
+            self.borrow_view_owner(rv, place.base, span, state, locals);
             state.ownership[place.base as usize] = OWN_OWNED;
             state.maybe_live[place.base as usize] = false;
         } else if !self.place_writes_through_pointer(place, locals) {
@@ -3307,6 +3395,7 @@ impl ZirVerifier {
             // The copy lands in a field or slot, not in x itself, so it is not a direct borrow.
             if self.place_holds_reference(place, locals) {
                 self.propagate_borrow_direct(rv, state, place.base, locals, false);
+                self.borrow_view_owner(rv, place.base, span, state, locals);
             }
         } else if self.place_holds_reference(place, locals) {
             self.apply_through_pointer_borrows(place, rv, state, locals, false);
@@ -6653,6 +6742,9 @@ pub struct OriginSets {
     pub walk_crossed: bool,
     // The last os_walk ended on a slice's `len`, which holds no address.
     pub walk_len: bool,
+    // The last os_walk stepped into a field or element of an aggregate that owns storage after its
+    // last pointer step (os_read).
+    pub walk_in_owner: bool,
     pub changed: bool,
     pub passes: u32,
     pub unknown_calls: u32,
@@ -7692,6 +7784,115 @@ fn os_moved_storage(c: &mut OriginSets, dst: usize, vo: usize, vs: usize) {
     }
 }
 
+// Whether TY is a standard out-of-line owner: an `Arena` or a standard collection. Its slot's
+// fields are private, so safe code holds no address into its slot but through a reference to it.
+fn os_std_owner(module: &ILModule, table: &InternTable, ty: u32) -> bool {
+    if os_type_def_tag(module, ty) != ILTYPE_USER { return false; }
+    let s = table.lookup(module.types[ty as usize - 1 as usize].def.get_User().name);
+    return type_name_is(s, "Vec")
+        || type_name_is(s, "String")
+        || type_name_is(s, "ByteVec")
+        || type_name_is(s, "HashMap")
+        || type_name_is(s, "Arena");
+}
+
+// Whether TY is a struct, tuple, array or enum that owns storage, other than a standard owner
+// (ZirVerifier.is_owning_aggregate): a view read out of one may point into that storage.
+fn os_owning_aggregate(
+    c: &mut OriginSets,
+    module: &ILModule,
+    table: &InternTable,
+    ty: u32
+) -> bool {
+    let tag = os_type_def_tag(module, ty);
+    if tag != ILTYPE_TUPLE && tag != ILTYPE_ARRAY && tag != ILTYPE_USER { return false; }
+    if os_std_owner(module, table, ty) { return false; }
+    return os_owns(c, module, table, ty);
+}
+
+// The origin sets' twin of ZirVerifier.views_stay_valid_moved, the same type test: no part of a
+// value of TY can address an owner's slot, only a standard owner's out-of-line storage. A value
+// the test clears can hold views of its own owners, behind a pointer as well as in a local, so the
+// borrow checker and the origin sets must answer alike about it.
+fn os_views_stay_valid_moved(
+    c: &mut OriginSets,
+    module: &ILModule,
+    table: &InternTable,
+    ty: u32,
+    depth: usize
+) -> bool {
+    if depth > 8 as usize || ty == 0 as u32 || ty as usize > module.types.len() { return false; }
+    let def = module.types[ty as usize - 1 as usize].def;
+    let tag = def.get_tag();
+    if tag == ILTYPE_PRIMITIVE { return true; }
+    if tag == ILTYPE_PTR || tag == ILTYPE_PTRMUT || tag == ILTYPE_SLICE {
+        let to = if tag == ILTYPE_PTR {
+            def.get_Ptr()
+        } else if tag == ILTYPE_PTRMUT {
+            def.get_PtrMut()
+        } else {
+            def.get_Slice().element
+        };
+        return !os_owns(c, module, table, to)
+            && os_views_stay_valid_moved(c, module, table, to, depth + 1 as usize);
+    }
+    if tag == ILTYPE_BOXED {
+        return os_views_stay_valid_moved(c, module, table, def.get_Boxed(), depth + 1 as usize);
+    }
+    if tag == ILTYPE_BOXEDMUT {
+        return os_views_stay_valid_moved(c, module, table, def.get_BoxedMut(), depth + 1 as usize);
+    }
+    if tag == ILTYPE_TUPLE {
+        for e in def.get_Tuple() {
+            if !os_views_stay_valid_moved(c, module, table, *e, depth + 1 as usize) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if tag == ILTYPE_ARRAY {
+        return os_views_stay_valid_moved(
+            c,
+            module,
+            table,
+            def.get_Array().element,
+            depth + 1 as usize
+        );
+    }
+    if tag != ILTYPE_USER { return false; }
+    let user = def.get_User();
+    if os_std_owner(module, table, ty) {
+        for a in user.type_args {
+            if !os_views_stay_valid_moved(c, module, table, *a, depth + 1 as usize) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if os_has_drop(c, module, table, user.name) { return false; }
+    if user.id == 0xffffffff as u32 || user.id as usize >= module.typedefs.len() { return false; }
+    match module.typedefs[user.id as usize] {
+        ILTypeDef.Struct(st) => {
+            for f in st.fields {
+                if !os_views_stay_valid_moved(c, module, table, f.ty, depth + 1 as usize) {
+                    return false;
+                }
+            }
+            return true;
+        },
+        ILTypeDef.Enum(en) => {
+            for v in en.variants {
+                if v.payload != 0 as u32
+                    && !os_views_stay_valid_moved(c, module, table, v.payload, depth + 1 as usize) {
+                    return false;
+                }
+            }
+            return true;
+        },
+        ILTypeDef.Fn(_) => { return false; },
+    }
+}
+
 fn os_frame_bound(c: &OriginSets, set: usize) -> bool {
     let d = set * c.words;
     if c.buf[d + OS_W_FLAGS] & ORIGIN_UNKNOWN != 0 as u64 { return true; }
@@ -7894,6 +8095,7 @@ fn os_walk(
     let ta = os_t(c, OS_T_A);
     os_clear(c, tm);
     c.walk_len = false;
+    c.walk_in_owner = false;
     let mut ty = os_local_ty(locals, p.base);
     let mut crossed = false;
     // For the Index at idx_at, as codegen's index_addr sees it: whether the type it starts at is a
@@ -7949,6 +8151,7 @@ fn os_walk(
             Projection.Field(_) | Projection.TupleIndex(_) => {},
         }
         if steps_in {
+            c.walk_in_owner = false;
             if crossed {
                 // The pointer read is of type TY: a reference or a slice leads into what the
                 // memory's owner borrows, a raw pointer may lead into what it owns.
@@ -7963,6 +8166,11 @@ fn os_walk(
             ty = os_pointee(module, ty);
             if consumes { i = i + 1 as usize; } else if is_index { idx_ptr = true; }
             continue;
+        }
+        if !c.walk_in_owner
+            && os_owning_aggregate(c, module, table, ty)
+            && (!crossed || os_views_stay_valid_moved(c, module, table, ty, 0 as usize)) {
+            c.walk_in_owner = true;
         }
         match p.projections[i] {
             Projection.Field(name) => {
@@ -8036,9 +8244,19 @@ fn os_read(
     let ty = os_walk(c, module, table, locals, p);
     if c.walk_len { return ty; }
     if ty != 0 as u32 && !os_carries(c, module, ty) { return ty; }
+    // A view read out of an aggregate that owns storage may point into it (§3, _A value that owns
+    // its views' storage_): what the aggregate owns is an address the view holds.
+    // A view is a reference or a slice, as for the borrow checker's twin (borrow_view_owner): an
+    // integer is a count, and a raw pointer carries no promise about what it points to.
+    let owner_view = c.walk_in_owner
+        && ty != 0 as u32
+        && !os_owns(c, module, table, ty)
+        && os_type_def_tag(module, ty) != ILTYPE_FN
+        && module.type_holds_reference_no_pointer(ty, 0 as usize);
     if !c.walk_crossed {
         let _ = os_or(c, dst_o, p.base as usize);
         let _ = os_or(c, dst_s, c.nl + p.base as usize);
+        if owner_view { let _ = os_or(c, dst_o, c.nl + p.base as usize); }
         return ty;
     }
     let tm = os_t(c, OS_T_M);
@@ -8047,6 +8265,8 @@ fn os_read(
     let owning = os_may_own(c, module, ty);
     if os_owns(c, module, table, ty) {
         os_through_split(c, tm, dst_o, dst_s, owning);
+    } else if owner_view {
+        os_through_split(c, tm, dst_o, dst_o, owning);
     } else {
         os_through_split(c, tm, dst_o, ta, owning);
     }
@@ -10548,6 +10768,7 @@ pub fn compute_origins_zir(
         owns_memo: unsafe { @slice(zoril_allocator_alloc(arena, nt) as *mut u8, nt) },
         walk_crossed: false,
         walk_len: false,
+        walk_in_owner: false,
         changed: false,
         passes: 0 as u32,
         unknown_calls: 0 as u32,

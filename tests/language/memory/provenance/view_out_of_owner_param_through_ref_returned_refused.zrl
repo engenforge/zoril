@@ -1,0 +1,29 @@
+// A view read out of a by-value parameter that owns its arena through a local reference, returned:
+// the view points into the storage the parameter owns, which it drops.
+// EXPECT: the returned value holds an address of this frame
+// expected compile fail
+import "mem.zrl";
+import "vec.zrl";
+use mem::Arena;
+use vec::Vec;
+
+struct Loaded { arena: Arena, data: [u8] }
+
+#[borrows(a)]
+fn fill(a: &Arena, b: u8) -> [u8] {
+    let mut v: Vec<u8> = Vec.new_in(a);
+    v.push(b);
+    return v.as_slice();
+}
+
+fn view_of(l: Loaded) -> [u8] {
+    let r = &l;
+    return r.data;
+}
+
+fn main() -> i32 {
+    let a = Arena.new(4096).unwrap();
+    let d = fill(&a, 7);
+    let s = view_of(Loaded { arena: a, data: d });
+    return s[0] as i32 - 7;
+}

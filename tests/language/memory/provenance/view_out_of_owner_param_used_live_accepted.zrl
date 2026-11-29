@@ -1,0 +1,26 @@
+// A view copied out of a by-value parameter that owns its arena, read while the parameter lives.
+// expected exit 0
+import "mem.zrl";
+import "vec.zrl";
+use mem::Arena;
+use vec::Vec;
+
+struct Loaded { arena: Arena, data: [u8] }
+
+#[borrows(a)]
+fn fill(a: &Arena, b: u8) -> [u8] {
+    let mut v: Vec<u8> = Vec.new_in(a);
+    v.push(b);
+    return v.as_slice();
+}
+
+fn first(l: Loaded) -> i32 {
+    let s = l.data;
+    return s[0] as i32 - 7;
+}
+
+fn main() -> i32 {
+    let a = Arena.new(4096).unwrap();
+    let d = fill(&a, 7);
+    return first(Loaded { arena: a, data: d });
+}

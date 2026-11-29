@@ -1,7 +1,7 @@
 // name: A view returned out of a by-value parameter that owns its arena
-// expected: known_gap
-// gap: a view read out of a value that owns storage holds only what the value holds as addresses (O), not the storage it owns (S), so returning `l.data` out of a by-value parameter `l: Loaded` passes the return rule and the view outlives the arena the parameter drops. Route class: a view field copied out of an aggregate that owns the view's storage
-// observed: exit 92
+// expected: compile_reject
+// Refused by the return rule: a view read out of an aggregate that owns storage holds that storage (S(l)) as an address, so `return l.data` carries a Frame.
+// Accepted before the rule: the view outlived the arena the parameter dropped (92, not 7).
 import "mem.zrl";
 import "vec.zrl";
 use mem::Arena;
@@ -10,7 +10,11 @@ use vec::Vec;
 struct Loaded { arena: Arena, data: [u8] }
 
 #[borrows(a)]
-fn fill(a: &Arena, b: u8) -> [u8] { let mut v: Vec<u8> = Vec.new_in(a); v.push(b); return v.as_slice(); }
+fn fill(a: &Arena, b: u8) -> [u8] {
+    let mut v: Vec<u8> = Vec.new_in(a);
+    v.push(b);
+    return v.as_slice();
+}
 
 fn view_of(l: Loaded) -> [u8] { return l.data; }
 
