@@ -54,7 +54,7 @@ src/fmt/doc.zrl	222	32	15	8
 src/fmt/fmt.zrl	321	13	8	5
 src/fmt/printer.zrl	1240	80	52	13
 src/fmt/trivia.zrl	113	10	5	4
-src/il_cfg.zrl	659	132	36	23
+src/il_cfg.zrl	721	166	48	23
 src/il_instr.zrl	756	9	7	2
 src/il_layout.zrl	145	18	7	9
 src/il_type.zrl	319	24	9	5

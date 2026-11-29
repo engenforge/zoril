@@ -1,0 +1,35 @@
+// A body that overwrites every field of `*p` that can hold a borrow, on every path, before it
+// releases `a` gets `clears 0 before releasing 1` (§3.1, _Clearing before a release_): one view
+// field, two (the integer field needs no overwrite), a loop that clears before each release though
+// the back edge brings a view of `v` back, and a recursive cycle whose call into the cycle releases
+// `a` after the clear and reaches no `*p`.
+// ORIGINS: one clears 0 before releasing 1
+// ORIGINS: two clears 0 before releasing 1
+// ORIGINS: looped clears 0 before releasing 1
+// ORIGINS: cyc clears 0 before releasing 1
+// expected exit 0
+import "mem.zrl";
+use mem::Arena;
+
+struct One { data: [u8] }
+struct Two { data: [u8], other: [u8], n: u32 }
+
+fn one(p: &mut One, a: &mut Arena) { p.data = ""; a.reset(); }
+fn two(p: &mut Two, a: &mut Arena) { p.other = ""; p.data = ""; a.reset(); }
+fn looped(p: &mut One, a: &mut Arena, v: [u8], b: u8) {
+    let mut i = 0 as u8;
+    while i < b { p.data = ""; a.reset(); p.data = v; i = i + 1 as u8; }
+}
+fn cyc(p: &mut One, a: &mut Arena, n: u32) { p.data = ""; if n > 0 as u32 { cyc2(a, n); } a.reset(); }
+fn cyc2(a: &mut Arena, n: u32) { let mut q = One { data: "" }; cyc(&mut q, a, n - 1 as u32); }
+
+fn main() -> i32 {
+    let mut a = Arena.new(4096).unwrap();
+    let mut p = One { data: "" };
+    let mut t = Two { data: "", other: "", n: 0 as u32 };
+    one(&mut p, &mut a);
+    two(&mut t, &mut a);
+    looped(&mut p, &mut a, "v", 2 as u8);
+    cyc(&mut p, &mut a, 2 as u32);
+    return t.n as i32;
+}

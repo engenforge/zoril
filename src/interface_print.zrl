@@ -237,6 +237,22 @@ impl InterfacePrinter {
                     r = r + 1 as usize;
                 }
             }
+            // After the edges, as parse_summary_args reads them: the parameters each release
+            // clears first (check_zir::os_clears_facts).
+            let crows = unsafe { (*p_f).os_clears_rows };
+            if crows > 0 as usize {
+                // SAFETY: the function's own clears table, OS_CLEARS_ROWS rows of two u64 in the
+                // main arena (check_zir::store_origin_summary).
+                let ct = unsafe { @slice((*p_f).os_clears, crows * 2 as usize) };
+                let mut r = 0 as usize;
+                while r < crows {
+                    self.write(", clears = ");
+                    self.write_dec(ct[r * 2 as usize]);
+                    self.write(", clears_of = ");
+                    self.write_dec(ct[r * 2 as usize + 1 as usize]);
+                    r = r + 1 as usize;
+                }
+            }
         }
         self.write(")]\n");
         // An explicit #[borrows(..)] is part of the signature's contract: importers check

@@ -1,0 +1,17 @@
+// Not a test program: scripts/test_interface_attrs.sh compiles it whole-program and against
+// lib_summary's interface (with and without its `clears` rows) and requires `--emit-origins` to
+// print the same `callee` line for `switch` when imported as when compiled whole-program.
+import "lib_summary.zrl";
+import "mem.zrl";
+use mem::Arena;
+
+fn caller(p: &mut lib_summary::Seen, a: &mut Arena) {
+    lib_summary::switch(p, a);
+}
+
+fn main() -> i32 {
+    let mut a = Arena.new(4096).unwrap();
+    let mut p = lib_summary::Seen { data: "" };
+    caller(&mut p, &mut a);
+    return 0;
+}

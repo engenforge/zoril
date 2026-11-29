@@ -124,6 +124,11 @@ pub unsafe fn stash_u(out: &mut H, v: [i32]) { out.r = v; }
 // A body that releases its argument: `releases = 1` in the summary, read back by an importer.
 pub fn kill(v: &mut Vec<i32>) { v.free(); }
 
+// A body that overwrites the one view field of `*p` before it releases `a`: `clears = 1,
+// clears_of = 1` in the summary (the release of parameter 1 clears parameter 0 first).
+pub struct Seen { pub data: [u8] }
+pub fn switch(p: &mut Seen, a: &mut Arena) { p.data = ""; a.reset(); }
+
 // A result tied only to what the referent holds: the interface writes ret_held, and the author's
 // `*h` declaration keeps it where the body hides its pointer in an `unsafe` block.
 // SAFETY: the result is the view the referent holds; nothing it owns is reachable through it.

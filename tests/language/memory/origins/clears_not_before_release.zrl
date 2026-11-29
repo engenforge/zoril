@@ -1,0 +1,65 @@
+// No `clears` fact where some path reaches a release of `a` with a field of `*p` that can hold a
+// borrow not overwritten whole (§3.1, _Clearing before a release_): the overwrite on one branch, a
+// second view field left, the release before the overwrite, a call that reaches `*p` between, a
+// call through a `fn` value given `p`, an overwrite with a value tied to a parameter, a body with
+// `unsafe`, `p` assigned whole, a loop whose back edge reaches the release after a call that
+// reaches `*p`, and a cycle whose call into it releases `a` before the clear.
+// ORIGINS: branch !clears
+// ORIGINS: second !clears
+// ORIGINS: before !clears
+// ORIGINS: touched !clears
+// ORIGINS: fnval !clears
+// ORIGINS: tied !clears
+// ORIGINS: unsafe_body !clears
+// ORIGINS: reassigned !clears
+// ORIGINS: looped_touch !clears
+// ORIGINS: cyc !clears
+// expected exit 0
+import "mem.zrl";
+use mem::Arena;
+
+struct One { data: [u8] }
+struct Two { data: [u8], other: [u8] }
+
+fn touch(p: &mut One) { p.data = "x"; }
+
+fn branch(p: &mut One, a: &mut Arena, b: u8) { if b > 1 as u8 { p.data = ""; } a.reset(); }
+fn second(p: &mut Two, a: &mut Arena) { p.data = ""; a.reset(); }
+fn before(p: &mut One, a: &mut Arena) { a.reset(); p.data = ""; }
+fn touched(p: &mut One, a: &mut Arena) { p.data = ""; touch(p); a.reset(); }
+fn fnval(p: &mut One, a: &mut Arena, f: fn(&mut One)) { p.data = ""; f(p); a.reset(); }
+fn tied(p: &mut One, a: &mut Arena, v: [u8]) { p.data = v; a.reset(); }
+fn unsafe_body(p: &mut One, a: &mut Arena) {
+    p.data = "";
+    let n = 1 as u8;
+    let r = &n as *u8;
+    // SAFETY: R points to N, a live local; the block marks the body as one the sets may miss.
+    let _ = unsafe { *r };
+    a.reset();
+}
+fn reassigned(p: &mut One, a: &mut Arena, o: &mut One) { p = o; p.data = ""; a.reset(); }
+fn looped_touch(p: &mut One, a: &mut Arena, b: u8) {
+    let mut i = 0 as u8;
+    p.data = "";
+    while i < b { a.reset(); touch(p); i = i + 1 as u8; }
+}
+fn cyc(p: &mut One, a: &mut Arena, n: u32) { if n > 0 as u32 { cyc2(a, n); } p.data = ""; a.reset(); }
+fn cyc2(a: &mut Arena, n: u32) { let mut q = One { data: "" }; cyc(&mut q, a, n - 1 as u32); }
+
+fn main() -> i32 {
+    let mut a = Arena.new(4096).unwrap();
+    let mut p = One { data: "" };
+    let mut o = One { data: "" };
+    let mut t = Two { data: "", other: "" };
+    branch(&mut p, &mut a, 2 as u8);
+    second(&mut t, &mut a);
+    before(&mut p, &mut a);
+    touched(&mut p, &mut a);
+    fnval(&mut p, &mut a, touch);
+    tied(&mut p, &mut a, "v");
+    unsafe_body(&mut p, &mut a);
+    reassigned(&mut p, &mut a, &mut o);
+    looped_touch(&mut p, &mut a, 2 as u8);
+    cyc(&mut p, &mut a, 2 as u32);
+    return 0;
+}

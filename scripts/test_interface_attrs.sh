@@ -256,4 +256,30 @@ held_with=$(held_of_iface "$fr"); held_off=$(held_of_iface "$fr/off")
 [ "$held_with" = "held ParamContents(0)" ] || fail "an imported held result is not held: '$held_with'"
 [ -z "$held_off" ] || fail "ret_held is not read from the interface: with ret_held = 0 it still gave '$held_off'"
 
+
+# 6f. the clears fact (a release of `a` after `*p`'s view fields are overwritten) is written into
+# `.zri`, read back, and agrees between whole-program and separate compilation. zbuild's cache has
+# lib_summary's interface built against the standard library's (a bare `-c` does not see that
+# `Arena::reset` releases).
+zb -o "$dir/origins_clears_caller.bin" "$src/origins_clears_caller.zrl" > "$dir/origins_clears_caller.zb.log" 2>&1 \
+    || fail "origins_clears_caller did not build under zbuild" "$dir/origins_clears_caller.zb.log"
+cl_key=$(printf '%s' "$src/lib_summary.zri" | sed 's|/|%2F|g')
+cl_zri="$dir/cache/iface/$cl_key"
+grep -B1 'fn switch(' "$cl_zri" 2>/dev/null | grep -qF 'clears = 1, clears_of = 1)' \
+    || fail "lib_summary's interface lost switch's clears row" "$cl_zri"
+mkdir -p "$dir/clears_off"
+cp "$dir"/cache/iface/*.zri "$dir/clears_off/"
+sed 's/, clears = [0-9]*, clears_of = [0-9]*//g' "$cl_zri" > "$dir/clears_off/$cl_key"
+clears_of() { # [IFACE-DIR] -> the callee line of origins_clears_caller's `caller`
+    if [ -n "$1" ]; then set -- -c --iface-dir "$1"; fi
+    run_with_timeout -k 5s 60s "$ZORIL" -I stdlib=stdlib -I "$src" "$@" --emit-origins -o /dev/null "$src/origins_clears_caller.zrl" 2>&1 \
+        | awk '/^origins / { on = ($2 == "caller"); next } on && $1 == "callee" { sub(/^  /, ""); print; exit }'
+}
+clears_whole=$(clears_of)
+clears_imported=$(clears_of "$dir/cache/iface")
+clears_off=$(clears_of "$dir/clears_off")
+[ "$clears_whole" = "callee switch clears 0 before releasing 1" ] || fail "whole-program origins_clears_caller gave '$clears_whole', expected 'callee switch clears 0 before releasing 1'"
+[ "$clears_imported" = "$clears_whole" ] || fail "imported origins_clears_caller gave '$clears_imported', expected '$clears_whole'"
+[ -z "$clears_off" ] || fail "clears is not read from the interface: without its rows it still gave '$clears_off'"
+
 echo "[PASS] interface-attrs: attributes, visibility and unsafe survive a .zri; every generic or trait attribute of the standard library is in its interface; zbuild and the whole-program build agree on the fixtures and probe 194; private items, duplicate methods and exports are diagnosed as whole-program does"
