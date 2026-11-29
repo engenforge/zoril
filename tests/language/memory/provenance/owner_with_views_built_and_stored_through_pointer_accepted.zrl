@@ -1,0 +1,45 @@
+// A value built in the body from an arena and views into it is stored whole through a pointer:
+// the literal's borrow of its own `.arena` moves with it to the destination (`*out`, `p.cur`), as
+// a `let` of the literal moves it (doc/design/provenance.md §3, _A value that owns its views'
+// storage_).
+// expected exit 0
+import "mem.zrl";
+import "vec.zrl";
+use mem::Arena;
+use vec::Vec;
+
+struct Loaded { arena: Arena, data: [u8] }
+
+#[borrows(a)]
+fn fill(a: &Arena, b: u8) -> [u8] {
+    let mut v: Vec<u8> = Vec.new_in(a);
+    v.push(b);
+    return v.as_slice();
+}
+struct Player { cur: Loaded }
+
+fn put(out: &mut Loaded, b: u8) {
+    let a = Arena.new(4096).unwrap();
+    let d = fill(&a, b);
+    *out = Loaded { arena: a, data: d };
+}
+
+fn put_field(p: &mut Player, b: u8) {
+    let a = Arena.new(4096).unwrap();
+    let d = fill(&a, b);
+    p.cur = Loaded { arena: a, data: d };
+}
+
+fn load(b: u8) -> Loaded {
+    let a = Arena.new(4096).unwrap();
+    let d = fill(&a, b);
+    return Loaded { arena: a, data: d };
+}
+
+fn main() -> i32 {
+    let mut l = load(1);
+    put(&mut l, 2);
+    let mut p = Player { cur: load(3) };
+    put_field(&mut p, 4);
+    return l.data[0] as i32 + p.cur.data[0] as i32 - 6;
+}

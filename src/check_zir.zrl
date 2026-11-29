@@ -3634,8 +3634,13 @@ impl ZirVerifier {
                 self.propagate_borrow_direct(rv, state, place.base, locals, false);
                 self.borrow_view_owner(rv, place.base, span, state, locals);
             }
-        } else if self.place_holds_reference(place, locals) {
-            self.apply_through_pointer_borrows(place, rv, state, locals, false);
+        } else {
+            if self.place_holds_reference(place, locals) {
+                self.apply_through_pointer_borrows(place, rv, state, locals, false);
+            }
+            // Stored whole through a pointer (`*out = Loaded { arena: a, data: d }`), the
+            // literal's borrows of its owners go with it to the destination, as for a `let`.
+            self.move_owner_borrows(rv, place, state, locals);
         }
         self.end_rv_temp_borrows(rv, place.base, state, locals);
     }
