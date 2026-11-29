@@ -154,13 +154,40 @@ Open work, in the order it is done, tracked on the orphan `tasks` branch (SPEC-T
       - The fuzz record is stale for this change to `src/` (`bench/fuzz/README.md`).
       - Follow-up for aquaforge-viewer: its id:jgkrp (seek in the key handler, `Entry.ref_len` back to `usize`) can go ahead on `provenance` at `2b8dcfc`.
 
+- [ ] +safety +AI-D @provenance Releasing the owner field of a value that holds views into it conflicts with those views (closes gap_111 to gap_113) id:4da3v
+    > **Created:** 2026-11-29
+    > **Branch:** `provenance`
+
+    - **Found by:** id:em1j0, probing whether item (3) (a local built from a literal, `&mut p` refused because `p` borrows `p.cur.arena`) is safe to accept. It is not, and the shape it would admit is already reachable another way: a value returned whole by a call (since id:pab50, `1aaccf6`) holds no borrow of its own arena field, so nothing guards the field. Recorded as `known_gap` probes `gap_111` to `gap_113` (`411da01`). The route is on `provenance` only (`1aaccf6` is not on `main`).
+    - **Placed:** directly before id:em1j0, which it blocks: em1j0's item (3) would add a second route into this class (a literal-built local passed as `&mut`), and its item (1) a third (a `Vec` beside its own view, where `v.free()` is the release).
+    - **The hole (at `2b8dcfc`, `zbuild -I stdlib --hosted`):** with `Loaded { arena: Arena, data: [u8] }` and `load(b)` returning `Loaded { arena: a, data: fill(&a, b) }` whole: `fn f(l: &mut Loaded) -> i32 { l.arena.reset(); let _w = fill(&l.arena, 9); return l.data[0] as i32; }` returns 9 where the view held 7 (`gap_111`); `p.cur.arena = Arena.new(4096).unwrap()` through `&mut Player` then `p.cur.data[0]` faults (`gap_112`); `let mut l = load(7); l.arena.reset(); ..; l.data[0]` in one body returns 9 (`gap_113`). Refused, as it should be: a view copied out first (`let s = l.data; bad(&mut l); s[0]`: "cannot mutably borrow 'l' while it is already borrowed", from id:15mb7).
+    - **Route class:** a release (`reset`, `reset_to`, `arena_free`, `free`, an overwrite that drops) of the owner field of an aggregate that also holds views into the owner's storage, with the views read through the aggregate afterwards. The decision (id:xtkn1) requires it to conflict: "freeing, resetting or overwriting the owner's field while the value's views are live conflicts".
+    - **Do first (decision):** where the conflict comes from. Two candidates: (a) per value, as a local's own self-borrow (what id:b16hj gives a literal-built local, `p` borrowing `p.cur.arena`), given also to a value bound from a call result or a parameter whose type holds an owner beside a view; but it would refuse `&mut p` for those too (em1j0 item 3) and cannot be seen inside a callee given `&mut Loaded`. (b) A type-based rule: a release of a field whose enclosing aggregate type also holds a view field is refused unless the whole aggregate is replaced (a release followed by overwriting every view field may be accepted later, as a separate precision change); this works through a `&mut` parameter. A callee with `&mut Loaded` needs (b) or a summary; probe both against `p.switch(2)` (`self.cur = load(b)`, the whole replacement, which must stay accepted) and `p.cur = load(2)` on a local.
+    - **Checks:** C1 `gap_111` to `gap_113` refused, flipped to `compile_reject` and removed from Known gaps and `doc/SAFETY.md` §6. C2 still accepted: `owner_with_views_returned_and_replaced_whole_accepted.zrl` and its siblings under `tests/language/memory/provenance/owner_with_views_*_accepted.zrl`. C3 sibling routes probed: `reset_to`, `arena_free`, a tuple in place of the struct, two levels of nesting, the value behind `&mut` in a field of another struct. C4 `make test` and `REJECT_DIFF_NO_CACHE=1 make preflight-changed`, the differential's newly refused list read. C5 with the rule taken out, C1 fails.
+
 - [ ] +safety +AI-D @provenance Over-refusals left by the owner-with-views rule (a Vec with its own view, a built value stored through a pointer, a local holding its own views borrowed mutably) id:em1j0
     > **Created:** 2026-11-29
     > **Branch:** `provenance`
+    > **Depends:** id:4da3v
 
     - **Placed:** directly after id:pab50, a follow-up to it and to id:b16hj. None blocks aquaforge-viewer, which holds an `Arena` and gets its value from a call.
     - **Refused today (each sound to accept):** (1) `fn mk(b: u8) -> VL { let mut v: Vec<u8> = Vec.new(); v.push(b); let s = v.as_slice(); return VL { v: v, s: s }; }` with `VL { v: Vec<u8>, s: [u8] }`: the return rule, since a collection's `S` cannot tell its own buffer from the arena it lives in (`doc/design/provenance.md` §3, _A value that owns its views' storage_). (2) `fn put(out: &mut Loaded, b: u8) { let a = Arena.new(4096).unwrap(); let d = fill(&a, b); *out = Loaded { arena: a, data: d }; }`: liveness, "cannot let 'the value of the expression ..' go out of scope while it is still borrowed" (the literal temporary keeps `move_owner_borrows`'s borrow at `.arena` after it is stored through the pointer; `check_assign` does not carry it). (3) `let mut p = Player { cur: Loaded { arena: a, data: d } }; f(&mut p);`: "cannot mutably borrow 'p' while it is already borrowed", the borrow being `p`'s own of `p.cur.arena` (since id:b16hj; a value from a call or a parameter holds none and can be borrowed).
     - **Do first:** decide, per item, the mechanism and its probes; each is a precision change under the series rule, with the rejection differential.
+    - **Depends on id:4da3v (2026-11-29):** probing item (3) found the hole id:4da3v records (`gap_111` to `gap_113`, `411da01`): a value returned whole by a call holds no borrow of its own arena field, so resetting or overwriting the field, on a local or through `&mut`, is accepted and its views read reused memory. Item (3) would add a second route into that class and item (1) a third (`v.free()` beside its own view), so neither is accepted before id:4da3v settles where the conflict comes from. Item (3)'s refusal is the only guard on the literal-built local today.
+    - **Item (2), mechanism found (2026-11-29, at `2b8dcfc`):** `check_assign` never calls `move_owner_borrows`, which the `let` path does, so in `*out = Loaded { arena: a, data: d }` the literal temporary's borrow at `.arena` stays on the temporary and its scope end is refused. Calling `self.move_owner_borrows(rv, place, state, locals)` in `check_assign`'s write-through-a-pointer branch (patch `build/em1j0/item2.patch`, reproduced below) moves it to `out.*.arena`, held by `d`: `put` (repro (2)) and `p.cur = Loaded { arena: a, data: d }` through `&mut Player` are accepted and exit 0; refused still, as they should be: `out.arena.reset()` while `d` is live ("cannot mutably borrow 'out.arena' while it is already borrowed"), `*out` overwritten while `d` is live ("cannot assign to 'out' because it is borrowed"), `let old = *out` ("cannot move out of borrow"), the literal moved after `d` is read later ("cannot move borrowed value 'a'"). `scripts/test.sh tests/language/memory`: `Total: 418 run, 418 passed, 0 failed, 0 skipped (2.3s)`; safety matrix `546/546 passed`. Not committed: no `make test`, no differential yet, and it is held until id:4da3v (item (2) admits a value whose own arena field a callee given `&mut` can then reset, the class of `gap_111`).
+
+    ```diff
+    -        } else if self.place_holds_reference(place, locals) {
+    -            self.apply_through_pointer_borrows(place, rv, state, locals, false);
+    -        }
+    +        } else {
+    +            if self.place_holds_reference(place, locals) {
+    +                self.apply_through_pointer_borrows(place, rv, state, locals, false);
+    +            }
+    +            self.move_owner_borrows(rv, place, state, locals);
+    +        }
+             self.end_rv_temp_borrows(rv, place.base, state, locals);
+    ```
 
 - [ ] +safety +AI-D @provenance P1 A whole overwrite of a field ends the borrows that field holds id:k8xem
     > **Created:** 2026-11-28
