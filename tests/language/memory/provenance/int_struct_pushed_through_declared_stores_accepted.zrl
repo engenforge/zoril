@@ -1,0 +1,29 @@
+// An integer-only value pushed through `Vec.push`'s declared `#[stores(val -> self)]` edge is no
+// address of where it was read (doc/design/provenance.md §3, _The summary as built_), so freeing
+// the Vec it was copied out of afterwards is accepted.
+// expected exit 0
+import "vec.zrl";
+use vec::Vec;
+
+struct Ping { t: u32, off: usize }
+struct Entry { off: usize }
+struct Player { pings: Vec<Ping>, entries: Vec<Entry> }
+
+impl Player {
+    fn push_ping(self: &mut Player, i: usize) {
+        let p = match self.pings.get(i) { Option.Some(p) => *p, Option.None => { return; } };
+        self.entries.push(Entry { off: p.off });
+    }
+    fn replace(self: &mut Player) {
+        self.pings.free();
+        self.pings = Vec.new();
+    }
+}
+
+fn main() -> i32 {
+    let mut p = Player { pings: Vec.new(), entries: Vec.new() };
+    p.pings.push(Ping { t: 0, off: 3 });
+    p.push_ping(0);
+    p.replace();
+    return (p.entries.len() as i32) - 1;
+}

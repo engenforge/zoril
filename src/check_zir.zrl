@@ -10285,6 +10285,7 @@ fn os_call(
     let mut ret_ty = 0 as u32;
     let mut from_mask = 0 as u64;
     let mut to_mask = 0 as u64;
+    let mut declared_only = 0 as u64;
     let mut bare_extern = false;
     // The summary the origin sets gave the callee's body, when it was lowered before this call
     // (§3, _The summary_); otherwise the masks of the old analyses.
@@ -10352,6 +10353,7 @@ fn os_call(
             }
         }
         if f.has_stores_declared && !bare_extern {
+            declared_only = f.stores_declared_from & !from_mask;
             from_mask = from_mask | f.stores_declared_from;
             to_mask = to_mask | f.stores_declared_to;
         }
@@ -10528,6 +10530,19 @@ fn os_call(
                 k = k + 1 as usize;
             }
         }
+    }
+    // A value holding only integers at any depth stored through a declared `#[stores(..)]` edge
+    // (`v.push(e.off)`) is no address of where it was read, as an integer stored in a body
+    // records no edge. Making an address of it needs `unsafe`.
+    let mut k = 0 as usize;
+    while k < args.len && k < 63 as usize {
+        if (declared_only >> (k as u64)) & 1 as u64 != 0 as u64 {
+            let aty = os_arg(c, module, table, locals, fn_id, args, k);
+            if aty != 0 as u32 && !os_holds_pointer(module, aty, 0 as usize) {
+                from_mask = from_mask & !((1 as u64) << (k as u64));
+            }
+        }
+        k = k + 1 as usize;
     }
     os_summary_store_effects(c, module, table, locals, fn_id, args, from_mask, to_mask);
     if cal_releases != 0 as u64 || cal_env_releases != 0 as u64 {

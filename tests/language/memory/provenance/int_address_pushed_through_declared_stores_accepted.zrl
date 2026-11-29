@@ -1,0 +1,17 @@
+// The boundary of int_store_through_call_accepted.zrl through a declared `#[stores(..)]` edge: this
+// frame's address, cast to `usize`, pushed into the caller's Vec is not seen at the call. Making a
+// pointer of it again needs `@ptr_from_int` in `unsafe`, which answers for it.
+// expected exit 0
+import "vec.zrl";
+use vec::Vec;
+
+fn keep(v: &mut Vec<usize>) {
+    let b: u8 = 7;
+    v.push(&b as *u8 as usize);
+}
+
+fn main() -> i32 {
+    let mut v: Vec<usize> = Vec.new();
+    keep(&mut v);
+    return (v.len() as i32) - 1;
+}

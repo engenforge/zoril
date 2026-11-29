@@ -1,0 +1,19 @@
+// A struct holding an integer beside a raw pointer keeps the declared `#[stores(val -> self)]`
+// edge: only a value holding integers alone at every depth drops it (doc/design/provenance.md §3).
+// EXPECT: call store rule
+// expected compile fail
+import "vec.zrl";
+use vec::Vec;
+
+struct E { off: usize, p: *u8 }
+
+fn keep(v: &mut Vec<E>) {
+    let b: u8 = 7;
+    v.push(E { off: 1, p: &b as *u8 });
+}
+
+fn main() -> i32 {
+    let mut v: Vec<E> = Vec.new();
+    keep(&mut v);
+    return v.len() as i32;
+}
