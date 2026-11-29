@@ -1,0 +1,13 @@
+// The same in a tuple, and with `Vec.with_capacity` (doc/design/provenance.md §3, _A value that
+// owns its views' storage_).
+// expected exit 0
+import "vec.zrl";
+use vec::Vec;
+struct VL { v: Vec<u8>, s: [u8] }
+fn mk() -> (Vec<u8>, [u8]) {
+    let mut v: Vec<u8> = Vec.with_capacity(4);
+    v.push(8);
+    let s = v.as_slice();
+    return (v, s);
+}
+fn main() -> i32 { let r = mk(); return r.1[0] as i32 - 8; }

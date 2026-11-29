@@ -1,0 +1,18 @@
+// A Vec popped out of another and returned beside a view of a third local Vec: the popped Vec's
+// storage came from a call, which is not followed, and the view's Vec dies (doc/design/provenance.md §3).
+// EXPECT: return rule
+// expected compile fail
+import "vec.zrl";
+use vec::Vec;
+struct VL { v: Vec<u8>, s: [u8] }
+fn mk() -> VL {
+    let mut outer: Vec<Vec<u8>> = Vec.new();
+    let mut inner: Vec<u8> = Vec.new();
+    inner.push(3);
+    outer.push(inner);
+    let mut keep: Vec<u8> = Vec.new();
+    keep.push(5);
+    let x = outer.pop().unwrap();
+    return VL { v: x, s: keep.as_slice() };
+}
+fn main() -> i32 { let r = mk(); return r.s[0] as i32 - 5; }

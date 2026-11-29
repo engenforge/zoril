@@ -1,0 +1,15 @@
+// A Vec returned beside a view of another local Vec, which dies at the return: only a buffer
+// whose allocation site moved whole into the value is the value's (doc/design/provenance.md §3).
+// EXPECT: return rule
+// expected compile fail
+import "vec.zrl";
+use vec::Vec;
+struct VL { v: Vec<u8>, s: [u8] }
+fn mk() -> VL {
+    let mut v: Vec<u8> = Vec.new();
+    v.push(1);
+    let mut w: Vec<u8> = Vec.new();
+    w.push(2);
+    return VL { v: v, s: w.as_slice() };
+}
+fn main() -> i32 { let r = mk(); return r.s[0] as i32 - 2; }

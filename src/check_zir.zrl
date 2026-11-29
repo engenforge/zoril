@@ -8262,18 +8262,21 @@ fn os_drop_owned_frames(
                 // What X owns is named by where it was allocated: a local Y of this frame whose S
                 // holds its own Frame (`Arena.new(..)`'s result). Any other Frame(Y) in S(X) says
                 // X lives in Y's arena, which X does not own (`Vec.new_in(&a)` has S = Frame(a)),
-                // and a parameter's Frame says the same of the caller's arena. Only an Arena's S
-                // is storage it owns outright: a collection's may be the arena it lives in.
-                let mut y = if os_is_arena(module, table, os_local_ty(locals, x as u32)) {
-                    1 as usize
-                } else {
-                    c.nl
-                };
+                // and a parameter's Frame says the same of the caller's arena. An Arena's S is
+                // storage it owns outright. A collection's may be the arena it lives in, so for
+                // it only a site that is itself a collection moved whole into the value counts
+                // (`Vec.new()`'s result, then `v`): its heap buffer is the one the value owns.
+                let x_arena = os_is_arena(module, table, os_local_ty(locals, x as u32));
+                let mut y = 1 as usize;
                 while y < c.nl {
                     if os_has_frame(c, xs, y)
                         && os_has_frame(c, c.nl + y, y)
                         && y <= locals.len
-                        && locals[y - 1 as usize].kind != LOCAL_KIND_ARG {
+                        && locals[y - 1 as usize].kind != LOCAL_KIND_ARG
+                        && (x_arena
+                            || (os_has_frame(c, os_t(c, OS_T_MOVED), y)
+                                && os_std_owner(module, table, os_local_ty(locals, y as u32))
+                                && !os_is_arena(module, table, os_local_ty(locals, y as u32)))) {
                         os_add_frame(c, fr, y as u32);
                     }
                     y = y + 1 as usize;

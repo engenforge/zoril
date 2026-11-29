@@ -1,0 +1,22 @@
+// A heap Vec returned whole beside its own view: the allocation site of its buffer (`Vec.new()`'s
+// result) moved whole into the value with it, so the buffer is the value's (doc/design/provenance.md
+// §3, _A value that owns its views' storage_).
+// expected exit 0
+import "vec.zrl";
+use vec::Vec;
+
+struct VL { v: Vec<u8>, s: [u8] }
+
+fn mk(b: u8) -> VL {
+    let mut v: Vec<u8> = Vec.new();
+    v.push(b);
+    let s = v.as_slice();
+    return VL { v: v, s: s };
+}
+
+fn main() -> i32 {
+    let mut x = mk(4);
+    let r = x.s[0] as i32 - 4;
+    x.v.free();
+    return r;
+}
