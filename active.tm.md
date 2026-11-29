@@ -290,10 +290,20 @@ Open work, in the order it is done, tracked on the orphan `tasks` branch (SPEC-T
       - _C4:_ with `end_borrows_held_through` returning at once (scratch build, reverted), the repro is refused again: `build/k8xem/r.zrl:17:18: error: cannot mutably borrow 'data' while it is already borrowed`.
       - The fuzz record is stale for this change to `src/`.
 
+- [ ] +safety +AI-D @provenance P2a The summary fact "clears j before releasing i": computed, printed and carried in the .zri (no verdict changes) id:5qw3m
+    > **Created:** 2026-11-29
+    > **Branch:** `provenance`
+    > **Depends:** id:k8xem
+
+    - **Split from:** id:w85be (2026-11-29), whose payload has the mechanism (_Mechanism, worked out_): the fact needs a new must-analysis, a summary field and its interface round-trip, more than one session with the caller's use and its differential.
+    - **Placed:** directly before id:w85be, which it blocks. Moved there by the session that created it, which first added it after; no existing task moved.
+    - **Do:** compute `clears j before releasing i` per function as id:w85be describes, store it beside `os_releases` (`ILFunction`, `src/il_cfg.zrl`), settle it in the recursive-cycle fixpoint (start all-set, shrink), print it with `--emit-origins` (a `clears` line beside `releases`), and carry it in the `.zri` (`src/interface_print.zrl`, the reader in `src/driver/module.zrl`). Nothing reads it at a call yet, so no program changes verdict.
+    - **Checks:** C1 `--emit-origins` of id:w85be's repro prints the fact for `switch` (`a` released after `self` cleared), and not for the siblings (the overwrite on one branch, a second view field left, the release before the overwrite). C2 a round-trip test in `tests/modular/iface_attrs/` writes and reads it back. C3 `make test` and `REJECT_DIFF_NO_CACHE=1 make preflight-changed` with `0 newly accepted` and `0 newly refused`. C4 with the `.zri` writer taken out, C2 fails.
+
 - [ ] +safety +AI-D @provenance P2 A call summary says which views a callee overwrites before it releases id:w85be
     > **Created:** 2026-11-28
     > **Branch:** `provenance`
-    > **Depends:** id:k8xem
+    > **Depends:** id:k8xem id:5qw3m
 
     - **Placed:** in `active.tm.md` at the maintainer's request (2026-11-28) to take up after v0.2.0; after id:k8xem, on which it depends.
     - **Found by:** aquaforge-viewer (an SDL sonar player written in Zoril), building its view chooser against `ded90e9` (v0.2.0). It keeps a recording's scan in one arena and the channel being played in another, and replaces each while the program runs. It worked around the refusals with an `unsafe fn` that resets an arena through its header, as `reset_driver_scratch` in `src/driver/module.zrl` does. Since then the app holds the channel data in an owned `Vec<u8>` (safe today); the recording's arena still needs the `unsafe` reset.
@@ -336,9 +346,20 @@ Open work, in the order it is done, tracked on the orphan `tasks` branch (SPEC-T
     - **Mechanism, worked out (2026-11-29, at `fac31d1`; not yet built):** still refused at `fac31d1` (`build/w85be/r.zrl:24:5: error: cannot mutably borrow 'a' while it is already borrowed`, `note: borrow of 'a' taken here` at 23:14). The conflict is `check_arg_release` at the second call: `p` holds a release-tier borrow of `a` from the first call's store edge (`a -> self`), and `switch`'s summary releases `a`. P1 does not help in the callee: `self.data = ""` is a write through `&mut self`, which ends no borrow of the caller's, and the callee cannot see what the caller's `*self` holds in its other fields. A sound fact is type-based and must hold on every path: **`clears j before releasing i`**, set when, on every path from entry to each release of parameter `i`, every field of `*j` whose type can hold a view (`is_view_holder`, id:4da3v) has been overwritten whole through `j` (a must-analysis over the CFG, a bit per (param `j`, view field) cleared since entry, intersected at joins, reset by any call that may store into `*j` again). At the call, `check_arg_release` then skips release-tier borrows of argument `i`'s storage whose holder is the local passed for `j` (the borrow is dead before the release; the store edge re-adds it after, as now). Sites: the analysis beside `os_releases` in `src/check_zir.zrl` (and the recursive-cycle fixpoint, where the fact starts as all-set and shrinks, like a must-fact), a new `ILFunction` field (`src/il_cfg.zrl`), its `.zri` print and parse (`src/interface_print.zrl`, `src/driver/module.zrl`, round-trip test in `tests/modular/iface_attrs/`), and the caller test. Without the `.zri` part separate compilation would refuse what whole-program accepts (`zbuild-diff`).
     - **Split needed (2026-11-29):** that is a new dataflow, a summary field and its interface round-trip, more than one session with its differential; per the rule on tasks longer than a session, it is to be split (the analysis and summary field with whole-program tests; then the `.zri` round-trip and separate compilation, or both in one session if the analysis is small) by the next session, which re-reads this mechanism first. Sibling probes to write then: `self.data = ""` on one branch only, `self.other` (a second view field) left holding `a`'s view, the release before the overwrite, the view copied out of `p` before the call, a call through a `fn` value, a recursive pair.
 
+- [ ] +safety +AI-D @provenance P3a The released field path of a release summary: computed, printed and carried in the .zri (no verdict changes) id:bve6n
+    > **Created:** 2026-11-29
+    > **Branch:** `provenance`
+    > **Depends:** id:w85be
+
+    - **Split from:** id:yhynn (2026-11-29), whose payload has the mechanism: a released field path per parameter, more than one session with the caller's use and its differential.
+    - **Placed:** directly before id:yhynn, which it blocks. Moved there by the session that created it; no existing task moved. It depends on id:w85be since id:yhynn's repro needs P2.
+    - **Do:** compute the released field path under each released parameter as id:yhynn describes (widened to the whole parameter where sites disagree, through another pointer, or in a cycle until it settles), store it beside `os_releases`, print it with `--emit-origins` (`releases 1 .data`), and carry it in the `.zri`. Nothing reads it at a call yet.
+    - **Checks:** C1 `--emit-origins` of id:yhynn's repro prints `releases 1 .data` for `reload`, and the whole parameter for a callee releasing `ar.data` on one path and `ar.rec` on another. C2 a round-trip test in `tests/modular/iface_attrs/`. C3 `make test` and `REJECT_DIFF_NO_CACHE=1 make preflight-changed` with `0 newly accepted` and `0 newly refused`. C4 with the `.zri` writer taken out, C2 fails.
+
 - [ ] +safety +AI-D @provenance P3 Release summaries say which field of an argument is released id:yhynn
     > **Created:** 2026-11-28
     > **Branch:** `provenance`
+    > **Depends:** id:bve6n
 
     - **Placed:** in `active.tm.md` at the maintainer's request (2026-11-28) to take up after v0.2.0; last: it does not help the app on its own.
     - **Found by:** aquaforge-viewer (an SDL sonar player written in Zoril), building its view chooser against `ded90e9` (v0.2.0). It keeps a recording's scan in one arena and the channel being played in another, and replaces each while the program runs. It worked around the refusals with an `unsafe fn` that resets an arena through its header, as `reset_driver_scratch` in `src/driver/module.zrl` does. Since then the app holds the channel data in an owned `Vec<u8>` (safe today); the recording's arena still needs the `unsafe` reset.
