@@ -6,48 +6,6 @@ Deferred work, in the order it is expected to be taken up after `active.tm.md` e
 
 Rules id:z0075 deferred: each root is seen today only in the tree's own code (changed at the sites instead) or in a few grid cells accepted as a precision bound. Take one up when user code, the grid or a test shows its class.
 
-- [ ] +safety +AI-D @provenance An integer stored through a declared `#[stores(..)]` edge is not a borrow of where it was read id:g4r8d
-    > **Created:** 2026-11-29
-    > **Branch:** `provenance`
-
-    - **Found by:** aquaforge-viewer (an SDL sonar player written in Zoril), adding seek to its player on `provenance` at `bcc6521` (its `.tasks/zoril_handoff.tm.md`, moved here 2026-11-29). The player keeps `usize` sample offsets read from a channel's pings in a `Vec<Entry>`; any method that pushes one cannot be followed by a call that frees the pings in the same function, so the app does the seek in a later step and keeps `Entry.ref_len` as `u32`. Once this lands both can go back to the plain spelling.
-    - **Placed:** at the top of this section, which takes up a deferred rule once user code shows its class. It is not in `active.tm.md` because nothing there depends on it and the app has a workaround; promoting it is the maintainer's call.
-    - **Now:** the over-refusal `doc/design/provenance.md` names under Z-0071. An integer stored in the body records no edge, but a declared `#[stores(..)]` edge (here `Vec.push`) is recorded whatever the stored argument's type, "kept until a task prunes integer arguments there with its own differential". The refusal shows up in liveness: the caller is taken to hold a borrow of the receiver at the pushing call. Repro (refused at `bcc6521`: `28:5: error: cannot mutably borrow 'p' while it is already borrowed`, `27:5: note: borrow of 'p' taken here`):
-
-    ```zoril
-    // A usize offset copied out of one Vec's element and pushed into another is counted as a
-    // borrow of the first, so freeing the first afterwards is refused, though no address is kept.
-    import "vec.zrl";
-    use vec::Vec;
-
-    struct Ping { t: u32, off: usize }
-    struct Entry { off: usize }
-    struct Player { pings: Vec<Ping>, entries: Vec<Entry> }
-
-    impl Player {
-        fn push_ping(self: &mut Player, i: usize) {
-            let p = match self.pings.get(i) { Option.Some(p) => *p, Option.None => { return; } };
-            self.entries.push(Entry { off: p.off });
-        }
-        fn replace(self: &mut Player) {
-            self.pings.free();
-            self.pings = Vec.new();
-        }
-    }
-
-    fn main() -> i32 {
-        let mut p = Player { pings: Vec.new(), entries: Vec.new() };
-        p.pings.push(Ping { t: 0, off: 3 });
-        p.push_ping(0);
-        p.replace();
-        return (p.entries.len() as i32) - 1;
-    }
-    ```
-
-    - **Checked at `bcc6521` (2026-11-29, `zbuild -I stdlib --hosted`):** the repro is refused as above. Accepted: `u32` for both `off` fields (narrow scalars carry no origins); `(p.off as u32) as usize`; pushing a constant; `replace()` without `self.pings.free()`; the same value stored in the body (`self.last = Entry { off: p.off }` into an `Entry` field, no `Vec.push`), which confirms it is the declared edge. Also refused: a bare `usize` pushed into a `Vec<usize>` (`self.entries.push(p.off)`), the same class without the struct.
-    - **Do:** at a call through a declared `#[stores(a -> b)]` edge, drop the edge when the stored argument's type holds only integers at any depth (the test id:z0087 uses for results: `Entry { off: usize }` holds no pointer, slice, box or `fn` value). Decide whether a `ParamAddr` tie (`p as usize` of a frame address) keeps the edge, as it does in the result rule; either way `int_store_through_call_accepted.zrl` and `int_store_in_body_refused.zrl` stay as they are, and the Z-0071 paragraph in `doc/design/provenance.md` is rewritten to say what is still refused. This removes origins, so the series rule applies: measure it alone, and probe the sibling routes (a struct holding an integer beside a slice or a raw pointer must keep the edge; the integer built in the callee; returned from a call).
-    - **Check:** the repro and its `Vec<usize>` twin compile and exit 0; `make test`; `REJECT_DIFF_NO_CACHE=1 make preflight-changed`, listing every newly accepted program; `--provenance=warn` over `src/`, `tools/` and `tests/` before and after, listing what flips.
-
 - [ ] +safety +tests +AI-D id:z0085 B1.9b A value copied out of a referenced collection is not an address into its buffer
     > **Created:** 2026-11-06
     > **Depends:** id:z0075
@@ -62,6 +20,45 @@ Rules id:z0075 deferred: each root is seen today only in the tree's own code (ch
     - **Decide first, then do:** a rule that adds knowledge (a tie by depth, or by type: a `[mut u32]` element cannot address a buffer of `[mut u32]` headers without `unsafe`), or the one-line code change at the site (id:z0075 says which route). A rule removes origins in effect, so the series rule and the rejection differential apply; probe a result that does point into the buffer (`fn first(v: &Vec<i32>) -> &i32 { return &v.as_slice()[0]; }`, then the `Vec` dropped or pushed to), which must keep it. `make test`, `make preflight-changed`, the store grid.
 
     - **From the check-in id:7kbpd (2026-11-18):** id:z0089 worked around this rule's absence with a copy in `ZirLowerer::exh_expand_or` (`1033c46`). When this rule lands, take the copy out again (`out.push(row)`) and check that `src/main.zrl` stays at 14 "into a global" warnings under `--provenance=warn`. The comment above the copy says "A row read out of a referenced Vec is an address into its buffer". That is how the rules read it, not what the program does (the row points into the lowerer's arena), so if the copy stays it should say "the provenance rules read ...".
+
+- [ ] +safety +AI-D @provenance A call result's tie to an argument covers only the variants that can hold an address into it id:aktpv
+    > **Created:** 2026-11-29
+    > **Branch:** `provenance`
+
+    - **Found by:** a review of aquaforge-viewer for idiomatic Zoril (2026-11-29, against `bcc6521`). Its `channels::scan(path, &a) -> Result<Recording, Vec<u8>>` puts the recording's views in arena `a` and builds an error message in a heap `Vec`. A loader that returns the message as it is gets refused, so the app scans each recording twice: once into a scratch arena to get the message, then into the arena it keeps.
+    - **Placed:** in this section, under its rule: user code shows the class, but the app has a workaround and nothing in `active.tm.md` depends on it.
+    - **Now:** a call's result carries its tie to an argument as one set for the whole value, so a `Result.Err(e)` taken out of the result is read as holding an address into the arena that only the `Ok` side's type can reach. Repro (refused at `bcc6521`: `14:1: error: provenance: the returned value holds an address of this frame (return rule)`):
+
+    ```zoril
+    // An error message on the heap, returned beside an Ok that borrows an arena, keeps the arena's tie.
+    import "core.zrl";
+    import "mem.zrl";
+    import "vec.zrl";
+    use mem::Arena;
+    use vec::Vec;
+
+    fn scan(a: &Arena, ok: bool) -> Result<[u8], Vec<u8>> {
+        if !ok { let mut e: Vec<u8> = Vec.new(); e.push(33); return Result.Err(e); }
+        let mut v: Vec<u8> = Vec.new_in(a); v.push(1);
+        return Result.Ok(v.as_slice());
+    }
+
+    fn load(ok: bool) -> Result<u8, Vec<u8>> {
+        let a = Arena.new(4096).unwrap();
+        match scan(&a, ok) {
+            Result.Ok(s) => { return Result.Ok(s[0]); },
+            Result.Err(e) => { return Result.Err(e); },
+        }
+    }
+
+    fn main() -> i32 {
+        match load(false) { Result.Ok(_) => { return 1; }, Result.Err(m) => { return (m.len() as i32) - 1; } }
+    }
+    ```
+
+    - **Checked at `bcc6521` (2026-11-29):** accepted, exit 0: the same with the `Err` arm returning a copy made by a `#[borrows()]` function (`copy_of(e.as_slice())`), and the same with `Result<u8, Vec<u8>>` from `scan` (no view on the `Ok` side). So the tie on the result is the only cause.
+    - **Why the tie is right to keep in general:** a heap `Vec<u8>` built in the callee could have been built with `Vec.new_in(a)`, and its type does not say which. The type alone cannot drop the tie from the `Err` side. Keeping a tie per variant needs a summary that says which variant holds which origins.
+    - **Decide first, then do:** whether summaries can carry a result's origins per variant (the way `os_ret_*` carries them for the whole value), or whether the app's copy is the intended spelling and the design notes should say so. A rule removes origins in effect, so the series rule and the rejection differential apply; probe an `Err` that does hold a view into `a` (a message built with `Vec.new_in(a)`, a slice of the scanned bytes), which must stay refused.
 
 ## The `Box` drop series (id:z0019 to id:z0028)
 
@@ -472,6 +469,28 @@ Today a `Box` is never freed and never runs its contents' `Drop` (`KNOWN_ISSUES.
     - **Not yet verified:** how the check is written today; this is a question from the documents, not a finding.
     - **Do:** list every site that tests `unsafe_depth` and every expression and pattern form that can take a raw-pointer, integer-to-reference or `extern` operand (`rg -n unsafe_depth src`, the `Expr` and `Pattern` enums in `src/ast.zrl`); say for each form which site decides it, or that none does. Probe each form with no deciding site (a three-line program, built and run). Then say whether one type-directed check at a single place can replace the per-site ones, what it would newly refuse in the tree, and which mutation shows each site is tested.
     - **Checks:** C1 the table of forms against deciding sites is in this task. C2 each form with no site has its probe and result; an accepted unsafe operation is a `known_gap` probe and a task. C3 the decision (keep, or one check by type) is recorded with the count of what it would newly refuse.
+
+- [ ] +decision +parser +AI-D @main Whether a struct literal may be a match arm's value without parentheses id:gcpyh
+    > **Created:** 2026-11-29
+    > **Branch:** `main`
+
+    - **Found by:** writing aquaforge-viewer (2026-11-29); the app restructured its code around it.
+    - **Placed:** in this section: a decision with nothing depending on it.
+    - **Owner:** the maintainer's decision (a syntax rule, checked against `doc/vision/why_zoril.md`).
+    - **Now:** `parse_match` (`src/parser/expr.zrl`) parses an arm's value with `parse_expr_full(0, false)`, the same no-struct-literal mode as the scrutinee, with no comment saying why. `doc/spec/surface_syntax.md` does not mention the restriction. Refused at `bcc6521`, with a cascade of unrelated errors starting at `5:43: error: expected pattern`, `expected =>, but found :`:
+
+    ```zoril
+    import "core.zrl";
+    struct P { x: i32 }
+    fn main() -> i32 {
+        let o: Option<i32> = Option.Some(3);
+        let p = match o { Option.Some(v) => P { x: v }, Option.None => P { x: 0 } };
+        return p.x - 3;
+    }
+    ```
+
+    - **Checked at `bcc6521` (2026-11-29):** the same with the literals in parentheses (`=> (P { x: v })`) compiles and exits 0.
+    - **Choices:** allow a struct literal in an arm's value (an arm ends at `,` or the closing `}` and a pattern never starts with `{`; check that `A => x { .. }` without a comma has no other reading); or keep the restriction, write it into `surface_syntax.md`, and give a single error that suggests the parentheses. Either way the stage1 constraint applies: `src/` cannot use a newly allowed form until a re-pin.
 
 ## Compatibility matrix
 

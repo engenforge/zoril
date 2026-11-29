@@ -98,6 +98,49 @@ Open work, in the order it is done, tracked on the orphan `tasks` branch (SPEC-T
     - **Fix after completion (2026-11-29, `bcc6521`):** the summary was read from the result's sets as they grew pass by pass, while the return rule checked the settled sets; an arena bound by a `match` arm (not `unwrap()`) settles a pass later, so its `Frame` stayed in the result from an early pass. The return was accepted, but callers storing the value whole were refused ("cannot trace"). Found by aquaforge-viewer (id:tq53r there). The final pass now clears and rebuilds the result's sets. Test `owner_with_views_match_bound_arena_stored_accepted.zrl` (refused without the fix, exits 0 with it). `make test`: `Total: 4173 run, 4173 passed, 0 failed, 6 skipped (148.1s)`; `REJECT_DIFF_NO_CACHE=1 make preflight-changed PREFLIGHT_BASE=1aaccf6` passed: `reject-diff: base verdicts: fresh (no cache); base front end 114 s`, `[PASS] reject-diff: 0 newly accepted (none that must be refused, or all allowed), 0 newly refused, of 69186 programs against 1aaccf691ea61f5078549f2850f785e1f92d9fda`, "All mutations caught.", `fuzz-calibrate` 23 in their fixed state.
     - **Left refused (over-refusals, id:em1j0):** a heap `Vec` returned beside its own `as_slice()` view; a value built in the body and stored through a pointer whole (`*out = Loaded { arena: a, data: d }`: the literal temporary goes out of scope still borrowed); a by-value `Arena` parameter returned with views into it.
 
+- [ ] +safety +AI-D @provenance An integer stored through a declared `#[stores(..)]` edge is not a borrow of where it was read id:g4r8d
+    > **Created:** 2026-11-29
+    > **Branch:** `provenance`
+
+    - **Found by:** aquaforge-viewer (an SDL sonar player written in Zoril), adding seek to its player on `provenance` at `bcc6521` (its `.tasks/zoril_handoff.tm.md`, moved here 2026-11-29). The player keeps `usize` sample offsets read from a channel's pings in a `Vec<Entry>`; any method that pushes one cannot be followed by a call that frees the pings in the same function, so the app does the seek in a later step and keeps `Entry.ref_len` as `u32`. Once this lands both can go back to the plain spelling.
+    - **Placed:** at the top of `future.tm.md`'s "Deferred precision rules of the provenance series", which takes up a deferred rule once user code shows its class. It is not in `active.tm.md` because nothing there depends on it and the app has a workaround; promoting it is the maintainer's call.
+    - **Promoted (2026-11-29, by the maintainer):** moved to `active.tm.md`, first in the queue (before id:em1j0). Of the open Zoril work, this is the only refusal that bends aquaforge-viewer's code today: a seek asked for in the key handler has to be done later in `step`, and `Entry.ref_len` is held as `u32`. The app's task id:jgkrp undoes both once this lands. id:em1j0 and the P1 to P3 series block nothing in the app now.
+    - **Now:** the over-refusal `doc/design/provenance.md` names under Z-0071. An integer stored in the body records no edge, but a declared `#[stores(..)]` edge (here `Vec.push`) is recorded whatever the stored argument's type, "kept until a task prunes integer arguments there with its own differential". The refusal shows up in liveness: the caller is taken to hold a borrow of the receiver at the pushing call. Repro (refused at `bcc6521`: `28:5: error: cannot mutably borrow 'p' while it is already borrowed`, `27:5: note: borrow of 'p' taken here`):
+
+    ```zoril
+    // A usize offset copied out of one Vec's element and pushed into another is counted as a
+    // borrow of the first, so freeing the first afterwards is refused, though no address is kept.
+    import "vec.zrl";
+    use vec::Vec;
+
+    struct Ping { t: u32, off: usize }
+    struct Entry { off: usize }
+    struct Player { pings: Vec<Ping>, entries: Vec<Entry> }
+
+    impl Player {
+        fn push_ping(self: &mut Player, i: usize) {
+            let p = match self.pings.get(i) { Option.Some(p) => *p, Option.None => { return; } };
+            self.entries.push(Entry { off: p.off });
+        }
+        fn replace(self: &mut Player) {
+            self.pings.free();
+            self.pings = Vec.new();
+        }
+    }
+
+    fn main() -> i32 {
+        let mut p = Player { pings: Vec.new(), entries: Vec.new() };
+        p.pings.push(Ping { t: 0, off: 3 });
+        p.push_ping(0);
+        p.replace();
+        return (p.entries.len() as i32) - 1;
+    }
+    ```
+
+    - **Checked at `bcc6521` (2026-11-29, `zbuild -I stdlib --hosted`):** the repro is refused as above. Accepted: `u32` for both `off` fields (narrow scalars carry no origins); `(p.off as u32) as usize`; pushing a constant; `replace()` without `self.pings.free()`; the same value stored in the body (`self.last = Entry { off: p.off }` into an `Entry` field, no `Vec.push`), which confirms it is the declared edge. Also refused: a bare `usize` pushed into a `Vec<usize>` (`self.entries.push(p.off)`), the same class without the struct.
+    - **Do:** at a call through a declared `#[stores(a -> b)]` edge, drop the edge when the stored argument's type holds only integers at any depth (the test id:z0087 uses for results: `Entry { off: usize }` holds no pointer, slice, box or `fn` value). Decide whether a `ParamAddr` tie (`p as usize` of a frame address) keeps the edge, as it does in the result rule; either way `int_store_through_call_accepted.zrl` and `int_store_in_body_refused.zrl` stay as they are, and the Z-0071 paragraph in `doc/design/provenance.md` is rewritten to say what is still refused. This removes origins, so the series rule applies: measure it alone, and probe the sibling routes (a struct holding an integer beside a slice or a raw pointer must keep the edge; the integer built in the callee; returned from a call).
+    - **Check:** the repro and its `Vec<usize>` twin compile and exit 0; `make test`; `REJECT_DIFF_NO_CACHE=1 make preflight-changed`, listing every newly accepted program; `--provenance=warn` over `src/`, `tools/` and `tests/` before and after, listing what flips.
+
 - [ ] +safety +AI-D @provenance Over-refusals left by the owner-with-views rule (a Vec with its own view, a built value stored through a pointer, a local holding its own views borrowed mutably) id:em1j0
     > **Created:** 2026-11-29
     > **Branch:** `provenance`
