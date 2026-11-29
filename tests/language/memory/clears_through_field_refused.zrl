@@ -1,0 +1,37 @@
+// The cleared argument is `&mut h.p`, a field of the holder `h`, while `h.keep` holds a view of `a`
+// that `keep` stored: only a `&mut` of the whole holder counts, since the rest of a holder keeps
+// what it holds across the reset.
+// EXPECT: cannot mutably borrow 'a' while it is already borrowed
+// expected compile fail
+import "mem.zrl";
+import "vec.zrl";
+use mem::Arena;
+use vec::Vec;
+
+#[borrows(a)]
+fn fill(a: &Arena, b: u8) -> [u8] {
+    let mut v: Vec<u8> = Vec.new_in(a);
+    v.push(b);
+    return v.as_slice();
+}
+
+struct Player { data: [u8] }
+struct Holder { p: Player, keep: [u8] }
+
+fn keep(h: &mut Holder, a: &Arena) { h.keep = fill(a, 3); }
+
+impl Player {
+    fn switch(self: &mut Player, a: &mut Arena, b: u8) {
+        self.data = "";
+        a.reset();
+        self.data = fill(a, b);
+    }
+}
+
+fn main() -> i32 {
+    let mut a = Arena.new(4096).unwrap();
+    let mut h = Holder { p: Player { data: "" }, keep: "" };
+    keep(&mut h, &a);
+    h.p.switch(&mut a, 2);
+    return h.keep[0] as i32 - 3;
+}

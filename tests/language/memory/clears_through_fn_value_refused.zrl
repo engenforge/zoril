@@ -1,0 +1,32 @@
+// A call through a `fn` value reads no clears fact, even when the value names a callee that has
+// one.
+// EXPECT: cannot mutably borrow 'a' while it is already borrowed
+// expected compile fail
+import "mem.zrl";
+import "vec.zrl";
+use mem::Arena;
+use vec::Vec;
+
+#[borrows(a)]
+fn fill(a: &Arena, b: u8) -> [u8] {
+    let mut v: Vec<u8> = Vec.new_in(a);
+    v.push(b);
+    return v.as_slice();
+}
+
+struct Player { data: [u8] }
+
+fn switch(p: &mut Player, a: &mut Arena, b: u8) {
+    p.data = "";
+    a.reset();
+    p.data = fill(a, b);
+}
+
+fn main() -> i32 {
+    let mut a = Arena.new(4096).unwrap();
+    let mut p = Player { data: "" };
+    let f: fn(&mut Player, &mut Arena, u8) = switch;
+    f(&mut p, &mut a, 1);
+    f(&mut p, &mut a, 2);
+    return p.data[0] as i32 - 2;
+}

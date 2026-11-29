@@ -1,0 +1,32 @@
+// The reset comes before the overwrite: the old view is still in `*self` when `a` is released.
+// EXPECT: cannot mutably borrow 'a' while it is already borrowed
+// expected compile fail
+import "mem.zrl";
+import "vec.zrl";
+use mem::Arena;
+use vec::Vec;
+
+#[borrows(a)]
+fn fill(a: &Arena, b: u8) -> [u8] {
+    let mut v: Vec<u8> = Vec.new_in(a);
+    v.push(b);
+    return v.as_slice();
+}
+
+struct Player { data: [u8] }
+
+impl Player {
+    fn switch(self: &mut Player, a: &mut Arena, b: u8) {
+        a.reset();
+        self.data = "";
+        self.data = fill(a, b);
+    }
+}
+
+fn main() -> i32 {
+    let mut a = Arena.new(4096).unwrap();
+    let mut p = Player { data: "" };
+    p.switch(&mut a, 1);
+    p.switch(&mut a, 2);
+    return p.data[0] as i32 - 2;
+}

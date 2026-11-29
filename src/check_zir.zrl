@@ -4189,6 +4189,60 @@ impl ZirVerifier {
         return mask;
     }
 
+    // The arguments FN_ID's summary clears before it releases argument K (os_clears_facts). A
+    // summary still settling in a recursive cycle may shrink, so it gives none.
+    fn callee_clears(self: &ZirVerifier, fn_id: u32, k: usize) -> u64 {
+        if (fn_id as usize) >= self.zil_module.functions.len() || k >= 63 as usize {
+            return 0 as u64;
+        }
+        let f = &self.zil_module.functions[fn_id as usize];
+        if !f.os_known || f.os_in_cycle || f.os_clears_rows == 0 as usize { return 0 as u64; }
+        // SAFETY: the function's own clears table, OS_CLEARS_ROWS rows of two u64 in the main
+        // arena (store_origin_summary, or the interface reader).
+        let rows = unsafe { @slice(f.os_clears, f.os_clears_rows * 2 as usize) };
+        let mut r = 0 as usize;
+        while r < f.os_clears_rows {
+            if rows[r * 2 as usize] == k as u64 { return rows[r * 2 as usize + 1 as usize]; }
+            r = r + 1 as usize;
+        }
+        return 0 as u64;
+    }
+
+    // Whether HOLDER is a local whose whole `&mut` is passed as an argument in CLEARS: the callee
+    // overwrites every field of it that can hold a borrow before the release, so the borrows it
+    // holds are dead there (doc/design/provenance.md §3.1, _Clearing before a release_). Only a
+    // direct `&mut` of the whole local counts: through a field or another pointer, the rest of the
+    // holder keeps what it holds. The store edges re-add what the callee stores after the call.
+    fn held_by_cleared(
+        self: &ZirVerifier,
+        holder: u32,
+        clears: u64,
+        all_args: [Place],
+        state: &ZirAnalysisState
+    ) -> bool {
+        if clears == 0 as u64 || holder == 0 as u32 || holder == OUTSIDE_BORROWER { return false; }
+        let mut j = 0 as usize;
+        while j < all_args.len && j < 63 as usize {
+            if (clears >> (j as u64)) & 1 as u64 != 0 as u64
+                && all_args[j].projections.len == 0 as usize {
+                let mut ai = 0 as usize;
+                while ai < state.borrows.len() {
+                    let ab = &state.borrows[ai];
+                    if ab.borrower == all_args[j].base
+                        && ab.is_mut
+                        && ab.direct
+                        && ab.base.base == holder
+                        && ab.base.projections.len == 0 as usize {
+                        return true;
+                    }
+                    ai = ai + 1 as usize;
+                }
+            }
+            j = j + 1 as usize;
+        }
+        return false;
+    }
+
     fn callee_env_releases_mask(self: &ZirVerifier, fn_id: u32) -> u64 {
         if (fn_id as usize) >= self.zil_module.functions.len() { return 0 as u64; }
         let f = &self.zil_module.functions[fn_id as usize];
@@ -4221,6 +4275,8 @@ impl ZirVerifier {
         arg: &Place,
         exempt_epoch: u32,
         env_only: bool,
+        clears: u64,
+        all_args: [Place],
         span: Span,
         state: &ZirAnalysisState,
         locals: [Local],
@@ -4237,6 +4293,7 @@ impl ZirVerifier {
                         let b = &state.borrows[bi];
                         if b.release_only
                             && b.borrower != arg.base
+                            && !self.held_by_cleared(b.borrower, clears, all_args, state)
                             && self.borrow_counts(b, state, locals)
                             && self.places_overlap(&ab.base, &b.base) {
                             let is_exempt = exempt_epoch != 0 as u32
@@ -4294,7 +4351,10 @@ impl ZirVerifier {
         let mut bi = 0 as usize;
         while bi < state.borrows.len() {
             let b = &state.borrows[bi];
-            if b.release_only && b.borrower != arg.base && self.borrow_counts(b, state, locals) {
+            if b.release_only
+                && b.borrower != arg.base
+                && self.borrow_counts(b, state, locals)
+                && !self.held_by_cleared(b.borrower, clears, all_args, state) {
                 let mut hits = os_has_frame(unsafe { &*self.origins }, tr, b.base.base as usize);
                 if !hits {
                     let mut pi = 0 as usize;
@@ -4345,9 +4405,30 @@ impl ZirVerifier {
         while k < args.len {
             let bit = if k < 63 as usize { k } else { 63 as usize };
             if (cal_releases >> (bit as u64)) & 1 as u64 != 0 as u64 {
-                self.check_arg_release(&args[k], exempt_epoch, false, span, state, locals, func);
+                let clears = self.callee_clears(fn_id, k);
+                self.check_arg_release(
+                    &args[k],
+                    exempt_epoch,
+                    false,
+                    clears,
+                    args,
+                    span,
+                    state,
+                    locals,
+                    func
+                );
             } else if (cal_env_releases >> (bit as u64)) & 1 as u64 != 0 as u64 {
-                self.check_arg_release(&args[k], exempt_epoch, true, span, state, locals, func);
+                self.check_arg_release(
+                    &args[k],
+                    exempt_epoch,
+                    true,
+                    0 as u64,
+                    args,
+                    span,
+                    state,
+                    locals,
+                    func
+                );
             }
             k = k + 1 as usize;
         }
@@ -4428,13 +4509,33 @@ impl ZirVerifier {
                     }
                 }
                 if can_release {
-                    self.check_arg_release(&args[i], 0 as u32, !is_rel, span, state, locals, func);
+                    self.check_arg_release(
+                        &args[i],
+                        0 as u32,
+                        !is_rel,
+                        0 as u64,
+                        args,
+                        span,
+                        state,
+                        locals,
+                        func
+                    );
                 }
             }
             i = i + 1 as usize;
         }
         if env_releases {
-            self.check_arg_release(callee, 0 as u32, env_only_callee, span, state, locals, func);
+            self.check_arg_release(
+                callee,
+                0 as u32,
+                env_only_callee,
+                0 as u64,
+                args,
+                span,
+                state,
+                locals,
+                func
+            );
         }
     }
 

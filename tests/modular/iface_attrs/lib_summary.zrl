@@ -129,6 +129,16 @@ pub fn kill(v: &mut Vec<i32>) { v.free(); }
 pub struct Seen { pub data: [u8] }
 pub fn switch(p: &mut Seen, a: &mut Arena) { p.data = ""; a.reset(); }
 
+// As `switch`, then refills the view from the reset arena: an importer calls it twice while `*p`
+// holds the first call's view (accept_clears_imported.zrl).
+pub fn refill(p: &mut Seen, a: &mut Arena, b: u8) {
+    p.data = "";
+    a.reset();
+    let mut v: Vec<u8> = Vec.new_in(a);
+    v.push(b);
+    p.data = v.as_slice();
+}
+
 // A result tied only to what the referent holds: the interface writes ret_held, and the author's
 // `*h` declaration keeps it where the body hides its pointer in an `unsafe` block.
 // SAFETY: the result is the view the referent holds; nothing it owns is reachable through it.

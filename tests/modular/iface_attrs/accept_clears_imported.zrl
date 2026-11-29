@@ -1,0 +1,14 @@
+// An imported callee that clears `*p` before it resets `a` can be called again while `p` holds the
+// view the first call stored, under zbuild as whole-program: the `.zri` carries the clears row.
+// expected exit 0
+import "lib_summary.zrl";
+import "mem.zrl";
+use mem::Arena;
+
+fn main() -> i32 {
+    let mut a = Arena.new(4096).unwrap();
+    let mut p = lib_summary::Seen { data: "" };
+    lib_summary::refill(&mut p, &mut a, 1 as u8);
+    lib_summary::refill(&mut p, &mut a, 2 as u8);
+    return p.data[0] as i32 - 2;
+}
