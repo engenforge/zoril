@@ -129,6 +129,11 @@ pub fn kill(v: &mut Vec<i32>) { v.free(); }
 pub struct Seen { pub data: [u8] }
 pub fn switch(p: &mut Seen, a: &mut Arena) { p.data = ""; a.reset(); }
 
+// A body that resets one arena of a struct: `release_path = 0, release_path_of = 257` (one step,
+// field 1) in the summary, read back by an importer whose own path it composes.
+pub struct Pair { pub rec: Arena, pub data: Arena }
+pub fn reset_data(p: &mut Pair) { p.data.reset(); }
+
 // As `switch`, then refills the view from the reset arena: an importer calls it twice while `*p`
 // holds the first call's view (accept_clears_imported.zrl).
 pub fn refill(p: &mut Seen, a: &mut Arena, b: u8) {

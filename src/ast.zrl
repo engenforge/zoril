@@ -594,8 +594,9 @@ pub struct FnDecl {
     pub summary_alloc: usize,
     // The origin-set summary an interface carried (doc/design/provenance.md §3): empty if none,
     // else [ret_addr, ret_contents, ret_flags, ret_fresh, decl_stores, decl_into, releases,
-    // env_releases, clears rows] then the store edge rows of `ILFunction.os_edges` and the clears
-    // rows of `ILFunction.os_clears`; the decl masks are the author's `#[stores(..)]`,
+    // env_releases, clears rows, release path rows] then the store edge rows of
+    // `ILFunction.os_edges`, the clears rows of `ILFunction.os_clears` and the release path rows of
+    // `ILFunction.os_rel_paths`; the decl masks are the author's `#[stores(..)]`,
     // which os_call re-adds because it clears the flat masks for a body summary.
     pub summary_os: [u64],
     // `#[borrows(p, ...)]`: the returned reference points into these parameters only

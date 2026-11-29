@@ -1,0 +1,59 @@
+// A release summary names the field path under its parameter that every release reaches
+// (§3.1, _The released field path_): one arena of a struct, a nested field, the path a callee's
+// summary adds to the argument's (`via`, `inner_reset` under `wrap`), the same field reset twice,
+// a recursive cycle that resets one field throughout, and a call through a `fn` value, which
+// releases at most what its argument reaches. `Arena.reset` releases through its `header` pointer,
+// so each path ends at the `Arena` that holds it.
+// ORIGINS: through_value releases 0 .data
+// ORIGINS: Player::reload releases 1 .data
+// ORIGINS: nested releases 0 .inner.a
+// ORIGINS: via releases 0 .data
+// ORIGINS: wrap releases 0 .inner.a
+// ORIGINS: twice releases 0 .data
+// ORIGINS: sa releases 0 .data
+// ORIGINS: sb releases 0 .data
+// expected exit 0
+import "mem.zrl";
+import "vec.zrl";
+use mem::Arena;
+use vec::Vec;
+
+struct Arenas { rec: Arena, data: Arena }
+struct Inner { a: Arena }
+struct Nest { x: u32, inner: Inner }
+struct Player { names: [u8], data: [u8] }
+
+#[borrows(a)]
+fn fill(a: &Arena, b: u8) -> [u8] { let mut v: Vec<u8> = Vec.new_in(a); v.push(b); return v.as_slice(); }
+
+impl Player {
+    fn reload(self: &mut Player, ar: &mut Arenas) {
+        self.data = "";
+        ar.data.reset();
+        self.data = fill(&ar.data, 2);
+    }
+}
+fn whole(a: &mut Arena) { a.reset(); }
+fn via(ar: &mut Arenas) { whole(&mut ar.data); }
+fn nested(n: &mut Nest) { n.inner.a.reset(); }
+fn inner_reset(i: &mut Inner) { i.a.reset(); }
+fn wrap(n: &mut Nest) { inner_reset(&mut n.inner); }
+fn twice(ar: &mut Arenas) { ar.data.reset(); ar.data.reset(); }
+fn sa(ar: &mut Arenas, n: u32) { ar.data.reset(); if n > 0 as u32 { sb(ar, n - 1 as u32); } }
+fn sb(ar: &mut Arenas, n: u32) { if n > 0 as u32 { sa(ar, n - 1 as u32); } }
+fn reset_data(a: &mut Arena) { a.reset(); }
+fn through_value(ar: &mut Arenas, f: fn(&mut Arena)) { f(&mut ar.data); }
+
+fn main() -> i32 {
+    let mut ar = Arenas { rec: Arena.new(4096).unwrap(), data: Arena.new(4096).unwrap() };
+    let mut n = Nest { x: 0 as u32, inner: Inner { a: Arena.new(4096).unwrap() } };
+    let mut p = Player { names: "", data: "" };
+    p.reload(&mut ar);
+    via(&mut ar);
+    nested(&mut n);
+    wrap(&mut n);
+    twice(&mut ar);
+    sa(&mut ar, 2 as u32);
+    through_value(&mut ar, reset_data);
+    return n.x as i32;
+}

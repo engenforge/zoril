@@ -278,7 +278,7 @@ impl Parser {
     // skipped, so an older compiler reads a newer interface. The origin-set keys (`ret_addr`,
     // `ret_contents`, `ret_flags`, `ret_fresh`, `decl_stores`, `decl_into`, `releases`, and per
     // store edge `edge`, `edge_addr`, `edge_contents`, `edge_global`, in that order, and per clears
-    // row `clears`, `clears_of`) become
+    // row `clears`, `clears_of`, and per release path `release_path`, `release_path_of`) become
     // `attr.summary_os`; an interface without `ret_addr` carries none, and its importer keeps the
     // older masks.
     fn parse_summary_args(self: &mut Parser, attr: &mut Attribute) {
@@ -287,7 +287,9 @@ impl Parser {
         let mut os_head = unsafe { Vec::<u64>.new_in_raw(self.arena) };
         let mut os_edges = unsafe { Vec::<u64>.new_in_raw(self.arena) };
         let mut os_clears = unsafe { Vec::<u64>.new_in_raw(self.arena) };
+        let mut os_paths = unsafe { Vec::<u64>.new_in_raw(self.arena) };
         let mut head = [
+            0 as u64,
             0 as u64,
             0 as u64,
             0 as u64,
@@ -352,6 +354,8 @@ impl Parser {
                 os_edges.push(int_val);
             } else if key == "clears" || key == "clears_of" {
                 os_clears.push(int_val);
+            } else if key == "release_path" || key == "release_path_of" {
+                os_paths.push(int_val);
             } else {
                 is_int = false;
             }
@@ -376,6 +380,12 @@ impl Parser {
                 self.cur.span
             );
         }
+        if saw_os && os_paths.len() % 2 as usize != 0 as usize {
+            self.report_error(
+                "malformed #[summary]: a release path needs release_path, release_path_of",
+                self.cur.span
+            );
+        }
         if saw_os && os_clears.len() % 2 as usize != 0 as usize {
             self.report_error(
                 "malformed #[summary]: a clears row needs clears, clears_of",
@@ -384,8 +394,9 @@ impl Parser {
         }
         if saw_os {
             head[8] = (os_clears.len() / 2 as usize) as u64;
+            head[9] = (os_paths.len() / 2 as usize) as u64;
             let mut h = 0 as usize;
-            while h < 9 as usize { os_head.push(head[h]); h = h + 1 as usize; }
+            while h < 10 as usize { os_head.push(head[h]); h = h + 1 as usize; }
             let ed = os_edges.as_slice();
             let mut e = 0 as usize;
             while e + 4 as usize <= ed.len {
@@ -400,6 +411,13 @@ impl Parser {
             while k + 2 as usize <= cl.len {
                 os_head.push(cl[k]);
                 os_head.push(cl[k + 1 as usize]);
+                k = k + 2 as usize;
+            }
+            let pa = os_paths.as_slice();
+            let mut k = 0 as usize;
+            while k + 2 as usize <= pa.len {
+                os_head.push(pa[k]);
+                os_head.push(pa[k + 1 as usize]);
                 k = k + 2 as usize;
             }
             attr.summary_os = os_head.as_slice();

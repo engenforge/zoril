@@ -282,4 +282,26 @@ clears_off=$(clears_of "$dir/clears_off")
 [ "$clears_imported" = "$clears_whole" ] || fail "imported origins_clears_caller gave '$clears_imported', expected '$clears_whole'"
 [ -z "$clears_off" ] || fail "clears is not read from the interface: without its rows it still gave '$clears_off'"
 
+
+# 6g. the released field path (`reset_data` resets only `p.data`) is written into `.zri`, read
+# back, and composed into an importer's own path, as whole-program; zbuild's cache again.
+zb -o "$dir/origins_paths_caller.bin" "$src/origins_paths_caller.zrl" > "$dir/origins_paths_caller.zb.log" 2>&1 \
+    || fail "origins_paths_caller did not build under zbuild" "$dir/origins_paths_caller.zb.log"
+grep -B1 'fn reset_data(' "$cl_zri" 2>/dev/null | grep -qF 'release_path = 0, release_path_of = 257)' \
+    || fail "lib_summary's interface lost reset_data's release path" "$cl_zri"
+mkdir -p "$dir/paths_off"
+cp "$dir"/cache/iface/*.zri "$dir/paths_off/"
+sed 's/, release_path = [0-9]*, release_path_of = [0-9]*//g' "$cl_zri" > "$dir/paths_off/$cl_key"
+paths_of() { # [IFACE-DIR] -> the releases line of origins_paths_caller's `caller`
+    if [ -n "$1" ]; then set -- -c --iface-dir "$1"; fi
+    run_with_timeout -k 5s 60s "$ZORIL" -I stdlib=stdlib -I "$src" "$@" --emit-origins -o /dev/null "$src/origins_paths_caller.zrl" 2>&1 \
+        | awk '/^origins / { on = ($2 == "caller"); next } on && $1 == "releases" { sub(/^  /, ""); print; exit }'
+}
+paths_whole=$(paths_of)
+paths_imported=$(paths_of "$dir/cache/iface")
+paths_off=$(paths_of "$dir/paths_off")
+[ "$paths_whole" = "releases 0 .data" ] || fail "whole-program origins_paths_caller gave '$paths_whole', expected 'releases 0 .data'"
+[ "$paths_imported" = "$paths_whole" ] || fail "imported origins_paths_caller gave '$paths_imported', expected '$paths_whole'"
+[ "$paths_off" = "releases 0" ] || fail "release_path is not read from the interface: without its rows it gave '$paths_off'"
+
 echo "[PASS] interface-attrs: attributes, visibility and unsafe survive a .zri; every generic or trait attribute of the standard library is in its interface; zbuild and the whole-program build agree on the fixtures and probe 194; private items, duplicate methods and exports are diagnosed as whole-program does"

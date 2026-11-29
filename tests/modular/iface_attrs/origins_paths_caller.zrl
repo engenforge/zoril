@@ -1,0 +1,16 @@
+// Not a test program: scripts/test_interface_attrs.sh compiles it whole-program and against
+// lib_summary's interface (with and without its `release_path` rows) and requires `--emit-origins`
+// to print the same `releases 0 .data` for `caller`, the callee's path composed with the argument's.
+import "lib_summary.zrl";
+import "mem.zrl";
+use mem::Arena;
+
+fn caller(p: &mut lib_summary::Pair) {
+    lib_summary::reset_data(p);
+}
+
+fn main() -> i32 {
+    let mut p = lib_summary::Pair { rec: Arena.new(4096).unwrap(), data: Arena.new(4096).unwrap() };
+    caller(&mut p);
+    return 0;
+}

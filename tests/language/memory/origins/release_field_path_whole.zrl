@@ -1,0 +1,27 @@
+// The released field path widens to the whole parameter where the release sites disagree or the
+// path cannot be read (§3.1, _The released field path_): two fields on two branches, a field and
+// then the whole struct through a callee, a recursive cycle resetting a different field in each
+// member.
+// ORIGINS: split releases 0
+// ORIGINS: both releases 0
+// ORIGINS: ra releases 0
+// ORIGINS: rb releases 0
+// expected exit 0
+import "mem.zrl";
+use mem::Arena;
+
+struct Arenas { rec: Arena, data: Arena }
+
+fn split(ar: &mut Arenas, b: bool) { if b { ar.data.reset(); } else { ar.rec.reset(); } }
+fn whole_ar(ar: &mut Arenas) { ar.rec.reset(); ar.data.reset(); }
+fn both(ar: &mut Arenas) { ar.data.reset(); whole_ar(ar); }
+fn ra(ar: &mut Arenas, n: u32) { ar.data.reset(); if n > 0 as u32 { rb(ar, n - 1 as u32); } }
+fn rb(ar: &mut Arenas, n: u32) { ar.rec.reset(); if n > 0 as u32 { ra(ar, n - 1 as u32); } }
+
+fn main() -> i32 {
+    let mut ar = Arenas { rec: Arena.new(4096).unwrap(), data: Arena.new(4096).unwrap() };
+    split(&mut ar, true);
+    both(&mut ar);
+    ra(&mut ar, 2 as u32);
+    return 0;
+}

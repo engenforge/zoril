@@ -1076,10 +1076,12 @@ impl Driver {
         // interface; empty when it has none. os_call clears the flat `stores`/`into` masks for a known
         // summary and re-adds only the declared ones, so those come with it.
         let os = f.summary_os;
-        let has_os = os.len >= 9 as usize;
+        let has_os = os.len >= 10 as usize;
         let os_clears_rows = if has_os { os[8] as usize } else { 0 as usize };
-        let mut os_rows = if has_os && os.len >= 9 as usize + 2 as usize * os_clears_rows {
-            (os.len - 9 as usize - 2 as usize * os_clears_rows) / 4 as usize
+        let os_path_rows = if has_os { os[9] as usize } else { 0 as usize };
+        let os_tail = 2 as usize * os_clears_rows + 2 as usize * os_path_rows;
+        let mut os_rows = if has_os && os.len >= 10 as usize + os_tail {
+            (os.len - 10 as usize - os_tail) / 4 as usize
         } else {
             0 as usize
         };
@@ -1096,7 +1098,7 @@ impl Driver {
             let dst = unsafe { @slice(os_edges, os_rows * 4 as usize) };
             let mut q = 0 as usize;
             while q < os_rows * 4 as usize {
-                dst[q] = os[9 + q];
+                dst[q] = os[10 + q];
                 q = q + 1 as usize;
             }
         } else if f.is_extern
@@ -1131,12 +1133,13 @@ impl Driver {
                 bi = bi + 1 as usize;
             }
         }
-        // The clears rows follow the edges (parse_summary_args), two u64 each.
+        // The clears rows follow the edges, and the release paths them (parse_summary_args), two u64
+        // each.
         let mut os_clears = 0 as *mut u64;
-        let clears_at = 9 as usize + os_rows * 4 as usize;
-        if has_os
-            && os_clears_rows > 0 as usize
-            && clears_at + 2 as usize * os_clears_rows == os.len {
+        let clears_at = 10 as usize + os_rows * 4 as usize;
+        let paths_at = clears_at + 2 as usize * os_clears_rows;
+        let os_whole = has_os && paths_at + 2 as usize * os_path_rows == os.len;
+        if os_whole && os_clears_rows > 0 as usize {
             // SAFETY: the main arena, as for the edges above; the block holds `os_clears_rows * 2`
             // u64, all written by the loop below before it is read.
             os_clears = unsafe {
@@ -1147,6 +1150,21 @@ impl Driver {
             let mut q = 0 as usize;
             while q < os_clears_rows * 2 as usize {
                 dst[q] = os[clears_at + q];
+                q = q + 1 as usize;
+            }
+        }
+        let mut os_rel_paths = 0 as *mut u64;
+        if os_whole && os_path_rows > 0 as usize {
+            // SAFETY: the main arena, as for the edges above; the block holds `os_path_rows * 2` u64,
+            // all written by the loop below before it is read.
+            os_rel_paths = unsafe {
+                zoril_allocator_alloc(self.arena, os_path_rows * 16 + 8) as *mut u64
+            };
+            // SAFETY: OS_REL_PATHS was just allocated above with room for `os_path_rows * 2` u64.
+            let dst = unsafe { @slice(os_rel_paths, os_path_rows * 2 as usize) };
+            let mut q = 0 as usize;
+            while q < os_path_rows * 2 as usize {
+                dst[q] = os[paths_at + q];
                 q = q + 1 as usize;
             }
         }
@@ -1244,6 +1262,8 @@ impl Driver {
             os_edge_rows: os_rows,
             os_clears: os_clears,
             os_clears_rows: if os_clears != 0 as *mut u64 { os_clears_rows } else { 0 as usize },
+            os_rel_paths: os_rel_paths,
+            os_rel_path_rows: if os_rel_paths != 0 as *mut u64 { os_path_rows } else { 0 as usize },
             os_depth: 0 as u32,
             os_in_cycle: false,
         });
