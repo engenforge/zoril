@@ -23,7 +23,7 @@ use fmt::write_u64;
 use mem_raw::{ArenaHeader, memcpy, memset, zoril_allocator_alloc};
 use vec::Vec;
 use route_set::{ROUTE_BACKEDGE, ROUTE_JOIN, ROUTE_RV_BASE, ROUTE_RV_REF, ROUTE_RV_REFMUT, route_bit, rv_bit, stmt_bit, term_bit};
-use zir::{LOCAL_KIND_LET, LOCAL_KIND_TMP, Local, PROJ_DEREF, PROJ_FIELD, PROJ_INDEX, PROJ_TUPLEINDEX, Place, Projection, ZirBlock, ZirFunction, ZirModule, ZirRvalue, ZirStmt, ZirTerminator};
+use zir::{LOCAL_KIND_ARG, LOCAL_KIND_LET, LOCAL_KIND_TMP, Local, PROJ_DEREF, PROJ_FIELD, PROJ_INDEX, PROJ_TUPLEINDEX, Place, Projection, ZirBlock, ZirFunction, ZirModule, ZirRvalue, ZirStmt, ZirTerminator};
 
 // The frame's outside holder (§3.1, holder two): memory outside the frame's locals, live until return.
 pub const OUTSIDE_BORROWER: u32 = 0xffffffff as u32;
@@ -6702,7 +6702,11 @@ const OS_T_DR: usize = 23;
 const OS_T_ARENA: usize = 24;
 const OS_T_AR1: usize = 25;
 const OS_T_AR2: usize = 26;
-const OS_TEMPS: usize = 27;
+// os_drop_owned_frames: the Frame origins it takes out, and (by Frame bit) the locals that moved
+// into the value.
+const OS_T_OWNFR: usize = 27;
+const OS_T_MOVED: usize = 28;
+const OS_TEMPS: usize = 29;
 
 // The questions os_type_has answers about a type.
 const OS_Q_ARENA: usize = 0;
@@ -6745,6 +6749,8 @@ pub struct OriginSets {
     // The last os_walk stepped into a field or element of an aggregate that owns storage after its
     // last pointer step (os_read).
     pub walk_in_owner: bool,
+    // The body's blocks, for os_moved_into.
+    pub blocks: [ZirBlock],
     pub changed: bool,
     pub passes: u32,
     pub unknown_calls: u32,
@@ -7890,6 +7896,153 @@ fn os_views_stay_valid_moved(
             return true;
         },
         ILTypeDef.Fn(_) => { return false; },
+    }
+}
+
+fn os_is_arena(module: &ILModule, table: &InternTable, ty: u32) -> bool {
+    if os_type_def_tag(module, ty) != ILTYPE_USER { return false; }
+    return type_name_is(
+        table.lookup(module.types[ty as usize - 1 as usize].def.get_User().name),
+        "Arena"
+    );
+}
+
+// Adds to OS_T_MOVED the local P moves whole, if it does.
+fn os_mark_moved(c: &mut OriginSets, p: &Place) -> bool {
+    if p.base == 0 as u32 || p.projections.len != 0 as usize || p.base as usize >= c.nl {
+        return false;
+    }
+    let m = os_t(c, OS_T_MOVED);
+    if os_has_frame(c, m, p.base as usize) { return false; }
+    os_add_frame(c, m, p.base);
+    return true;
+}
+
+// Adds to OS_T_MOVED the locals RV moves whole into the value it builds.
+fn os_mark_moved_operands(c: &mut OriginSets, rv: &ZirRvalue) -> bool {
+    let mut changed = false;
+    match *rv {
+        ZirRvalue.Use(p) | ZirRvalue.Boxed(p) | ZirRvalue.EnumVariant(_, _, p) => {
+            changed = os_mark_moved(c, &p);
+        },
+        ZirRvalue.Tuple(v) | ZirRvalue.StructLiteral(_, v) | ZirRvalue.Array(_, v) => {
+            for p in v {
+                if os_mark_moved(c, p) { changed = true; }
+            }
+        },
+        _ => {},
+    }
+    return changed;
+}
+
+// Closes OS_T_MOVED over the body: a local moved into a value is followed back through the lets
+// and the assignments into it (not through a pointer) that built it, so it ends holding every
+// local whose whole value moved into the value being returned or stored. A call is not followed,
+// an owner passed through one (`id(v)`) included: the strict side.
+fn os_moved_into(c: &mut OriginSets) {
+    let m = os_t(c, OS_T_MOVED);
+    let blocks = c.blocks;
+    let mut more = true;
+    while more {
+        more = false;
+        for b in blocks {
+            for st in b.statements {
+                match *st {
+                    ZirStmt.Let(id, rv, _) => {
+                        if (id as usize) < c.nl
+                            && os_has_frame(c, m, id as usize)
+                            && os_mark_moved_operands(c, &rv) {
+                            more = true;
+                        }
+                    },
+                    ZirStmt.Assign(pl, rv, _) => {
+                        let mut through = false;
+                        for pr in pl.projections {
+                            if let Projection.Deref = *pr { through = true; }
+                        }
+                        if !through
+                            && (pl.base as usize) < c.nl
+                            && os_has_frame(c, m, pl.base as usize)
+                            && os_mark_moved_operands(c, &rv) {
+                            more = true;
+                        }
+                    },
+                    _ => {},
+                }
+            }
+        }
+    }
+}
+
+// Takes out of SET, the addresses a value of type TY holds, whose own storage is VS, the Frame
+// origins of storage the value owns: a value may hold views into an owner it holds by value (an
+// `Arena`'s mapping, a `Vec`'s buffer), and moving the value whole moves that storage with it
+// (§3, _A value that owns its views' storage_). Such an owner is a local X of a standard owner
+// type that moved whole into the value (os_moved_into, which OS_T_MOVED holds when this runs) and
+// whose storage is all in it (S(X) in VS; a call's result can own an argument's storage by its S,
+// `wrap(&v)` holding a view of `v`, so S alone does not show a move); its views are named
+// Frame(X), and the storage it owns by the allocation sites in S(X). Only a type the move test clears qualifies, since a view that could
+// address X's slot would not travel. An X whose storage is named by its own Frame (a by-value
+// parameter) is left out: a value built in its arena has that S too, and owns none of it.
+fn os_drop_owned_frames(
+    c: &mut OriginSets,
+    module: &ILModule,
+    table: &InternTable,
+    locals: [Local],
+    set: usize,
+    vs: usize,
+    ty: u32
+) {
+    if ty == 0 as u32 || !os_owns(c, module, table, ty) { return; }
+    if !os_views_stay_valid_moved(c, module, table, ty, 0 as usize) { return; }
+    let fr = os_t(c, OS_T_OWNFR);
+    os_clear(c, fr);
+    let w = c.words;
+    let mut x = 1 as usize;
+    while x < c.nl {
+        let xs = c.nl + x;
+        if os_has_frame(c, os_t(c, OS_T_MOVED), x)
+            && !os_is_empty(c, xs)
+            && !os_has_frame(c, xs, x)
+            && os_std_owner(module, table, os_local_ty(locals, x as u32)) {
+            let mut inside = true;
+            let mut k = 0 as usize;
+            while k < w {
+                if c.buf[xs * w + k] & !c.buf[vs * w + k] != 0 as u64 {
+                    inside = false;
+                    break;
+                }
+                k = k + 1 as usize;
+            }
+            if inside {
+                os_add_frame(c, fr, x as u32);
+                // What X owns is named by where it was allocated: a local Y of this frame whose S
+                // holds its own Frame (`Arena.new(..)`'s result). Any other Frame(Y) in S(X) says
+                // X lives in Y's arena, which X does not own (`Vec.new_in(&a)` has S = Frame(a)),
+                // and a parameter's Frame says the same of the caller's arena. Only an Arena's S
+                // is storage it owns outright: a collection's may be the arena it lives in.
+                let mut y = if os_is_arena(module, table, os_local_ty(locals, x as u32)) {
+                    1 as usize
+                } else {
+                    c.nl
+                };
+                while y < c.nl {
+                    if os_has_frame(c, xs, y)
+                        && os_has_frame(c, c.nl + y, y)
+                        && y <= locals.len
+                        && locals[y - 1 as usize].kind != LOCAL_KIND_ARG {
+                        os_add_frame(c, fr, y as u32);
+                    }
+                    y = y + 1 as usize;
+                }
+            }
+        }
+        x = x + 1 as usize;
+    }
+    let mut k = OS_W_FRAME;
+    while k < w {
+        c.buf[set * w + k] = c.buf[set * w + k] & !c.buf[fr * w + k];
+        k = k + 1 as usize;
     }
 }
 
@@ -10668,6 +10821,21 @@ fn os_stmt(
                 os_add_frame(c, own, pl.base);
             }
             os_rvalue(c, module, table, locals, &rv, own);
+            // A value stored whole through a pointer takes the owners it holds with it, and the
+            // views into them (§3, _A value that owns its views' storage_).
+            if crossed {
+                os_clear(c, os_t(c, OS_T_MOVED));
+                if os_mark_moved_operands(c, &rv) { os_moved_into(c); }
+                os_drop_owned_frames(
+                    c,
+                    module,
+                    table,
+                    locals,
+                    os_t(c, OS_T_VO),
+                    os_t(c, OS_T_VS),
+                    ty
+                );
+            }
             if let ZirRvalue.FuncAddr(fid, _) = rv {
                 os_check_fn_value(c, module, table, fid, ty);
             }
@@ -10769,6 +10937,7 @@ pub fn compute_origins_zir(
         walk_crossed: false,
         walk_len: false,
         walk_in_owner: false,
+        blocks: (*func).blocks,
         changed: false,
         passes: 0 as u32,
         unknown_calls: 0 as u32,
@@ -10891,6 +11060,9 @@ fn os_pass(
             os_clear(c, vo);
             os_clear(c, vs);
             let _ = os_read(c, module, table, locals, &rp, vo, vs);
+            os_clear(c, os_t(c, OS_T_MOVED));
+            if os_mark_moved(c, &rp) { os_moved_into(c); }
+            os_drop_owned_frames(c, module, table, locals, vo, vs, (*func).ret_ty);
             if os_or(c, ret, vo) { c.changed = true; }
             if os_or(c, ret + 1 as usize, vs) { c.changed = true; }
             // The return rule: the result carries no Frame or Unknown origin.

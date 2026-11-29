@@ -1,0 +1,35 @@
+// A Vec built in a by-value arena parameter, returned with a view but without the arena: the value
+// lives in the arena, it does not own it, and the parameter is dropped.
+// EXPECT: the returned value holds an address of this frame
+// expected compile fail
+import "mem.zrl";
+import "vec.zrl";
+use mem::Arena;
+use vec::Vec;
+
+struct Loaded { arena: Arena, data: [u8] }
+
+#[borrows(a)]
+fn fill(a: &Arena, b: u8) -> [u8] {
+    let mut v: Vec<u8> = Vec.new_in(a);
+    v.push(b);
+    return v.as_slice();
+}
+
+fn load(b: u8) -> Loaded {
+    let a = Arena.new(4096).unwrap();
+    let d = fill(&a, b);
+    return Loaded { arena: a, data: d };
+}
+
+fn built_in(a: Arena) -> (Vec<u8>, [u8]) {
+    let mut v: Vec<u8> = Vec.new_in(&a);
+    v.push(1);
+    let d = fill(&a, 7);
+    return (v, d);
+}
+
+fn main() -> i32 {
+    let t = built_in(Arena.new(4096).unwrap());
+    return t.1[0] as i32 - 7;
+}

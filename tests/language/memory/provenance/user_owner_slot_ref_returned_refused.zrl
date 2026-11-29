@@ -1,0 +1,37 @@
+// A reference into a user struct's slot returned beside the struct: its fields are public, so the
+// reference names the slot, which is in this frame, not storage the struct owns.
+// EXPECT: the returned value holds an address of this frame
+// expected compile fail
+import "mem.zrl";
+import "vec.zrl";
+use mem::Arena;
+use vec::Vec;
+
+struct Loaded { arena: Arena, data: [u8] }
+
+#[borrows(a)]
+fn fill(a: &Arena, b: u8) -> [u8] {
+    let mut v: Vec<u8> = Vec.new_in(a);
+    v.push(b);
+    return v.as_slice();
+}
+
+fn load(b: u8) -> Loaded {
+    let a = Arena.new(4096).unwrap();
+    let d = fill(&a, b);
+    return Loaded { arena: a, data: d };
+}
+
+struct Own { v: Vec<u8>, n: i32 }
+struct Pair { o: Own, p: &i32 }
+
+fn mk() -> Pair {
+    let own = Own { v: Vec.new(), n: 5 };
+    let p = &own.n;
+    return Pair { o: own, p: p };
+}
+
+fn main() -> i32 {
+    let r = mk();
+    return *r.p - 5;
+}

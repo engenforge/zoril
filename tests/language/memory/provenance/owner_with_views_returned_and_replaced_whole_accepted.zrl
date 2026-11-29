@@ -1,0 +1,35 @@
+// A value that owns an arena together with views into it is returned whole and replaces the old one
+// whole: moving an Arena does not move its mapping, and the old arena goes with its views.
+// expected exit 0
+import "mem.zrl";
+import "vec.zrl";
+use mem::Arena;
+use vec::Vec;
+
+struct Loaded { arena: Arena, data: [u8] }
+
+#[borrows(a)]
+fn fill(a: &Arena, b: u8) -> [u8] {
+    let mut v: Vec<u8> = Vec.new_in(a);
+    v.push(b);
+    return v.as_slice();
+}
+
+fn load(b: u8) -> Loaded {
+    let a = Arena.new(4096).unwrap();
+    let d = fill(&a, b);
+    return Loaded { arena: a, data: d };
+}
+
+struct Player { cur: Loaded }
+
+impl Player {
+    fn switch(self: &mut Player, b: u8) { self.cur = load(b); }
+}
+
+fn main() -> i32 {
+    let mut p = Player { cur: load(1) };
+    p.switch(2);
+    p.switch(3);
+    return p.cur.data[0] as i32 - 3;
+}

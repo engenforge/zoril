@@ -1,0 +1,33 @@
+// A view read out of a returned value that owns its arena, returned without the value: the value is
+// dropped at the end of the frame and its arena with it.
+// EXPECT: the returned value holds an address of this frame
+// expected compile fail
+import "mem.zrl";
+import "vec.zrl";
+use mem::Arena;
+use vec::Vec;
+
+struct Loaded { arena: Arena, data: [u8] }
+
+#[borrows(a)]
+fn fill(a: &Arena, b: u8) -> [u8] {
+    let mut v: Vec<u8> = Vec.new_in(a);
+    v.push(b);
+    return v.as_slice();
+}
+
+fn load(b: u8) -> Loaded {
+    let a = Arena.new(4096).unwrap();
+    let d = fill(&a, b);
+    return Loaded { arena: a, data: d };
+}
+
+fn first_view() -> [u8] {
+    let l = load(7);
+    return l.data;
+}
+
+fn main() -> i32 {
+    let s = first_view();
+    return s[0] as i32 - 7;
+}

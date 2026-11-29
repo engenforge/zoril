@@ -1,0 +1,39 @@
+// The same value returned as a tuple and inside an Option.
+// expected exit 0
+import "mem.zrl";
+import "vec.zrl";
+use mem::Arena;
+use vec::Vec;
+
+struct Loaded { arena: Arena, data: [u8] }
+
+#[borrows(a)]
+fn fill(a: &Arena, b: u8) -> [u8] {
+    let mut v: Vec<u8> = Vec.new_in(a);
+    v.push(b);
+    return v.as_slice();
+}
+
+fn load(b: u8) -> Loaded {
+    let a = Arena.new(4096).unwrap();
+    let d = fill(&a, b);
+    return Loaded { arena: a, data: d };
+}
+
+fn pair(b: u8) -> (Arena, [u8]) {
+    let a = Arena.new(4096).unwrap();
+    let d = fill(&a, b);
+    return (a, d);
+}
+
+fn maybe(b: u8) -> Option<Loaded> {
+    let a = Arena.new(4096).unwrap();
+    let d = fill(&a, b);
+    return Option.Some(Loaded { arena: a, data: d });
+}
+
+fn main() -> i32 {
+    let t = pair(3);
+    let l = maybe(4).unwrap();
+    return t.1[0] as i32 + l.data[0] as i32 - 7;
+}

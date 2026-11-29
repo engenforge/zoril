@@ -1,0 +1,38 @@
+// A view of the arena's slot (`&Arena`, handed back by a call) returned beside the arena: the slot
+// is in this frame, and it does not travel with the value.
+// EXPECT: the returned value holds an address of this frame
+// expected compile fail
+import "mem.zrl";
+import "vec.zrl";
+use mem::Arena;
+use vec::Vec;
+
+struct Loaded { arena: Arena, data: [u8] }
+
+#[borrows(a)]
+fn fill(a: &Arena, b: u8) -> [u8] {
+    let mut v: Vec<u8> = Vec.new_in(a);
+    v.push(b);
+    return v.as_slice();
+}
+
+fn load(b: u8) -> Loaded {
+    let a = Arena.new(4096).unwrap();
+    let d = fill(&a, b);
+    return Loaded { arena: a, data: d };
+}
+
+struct R { arena: Arena, r: &Arena }
+
+fn id(a: &Arena) -> &Arena { return a; }
+
+fn slot() -> R {
+    let a = Arena.new(4096).unwrap();
+    let r = id(&a);
+    return R { arena: a, r: r };
+}
+
+fn main() -> i32 {
+    let x = slot();
+    return 0;
+}
