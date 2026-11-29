@@ -209,9 +209,10 @@ Open work, in the order it is done, tracked on the orphan `tasks` branch (SPEC-T
              self.end_rv_temp_borrows(rv, place.base, state, locals);
     ```
 
-- [ ] +safety +AI-D @provenance A heap Vec returned beside its own view (the return rule tells a collection's buffer from its arena) id:s2xj1
+- [x] +safety +AI-D @provenance A heap Vec returned beside its own view (the return rule tells a collection's buffer from its arena) id:s2xj1
     > **Created:** 2026-11-29
     > **Branch:** `provenance`
+    > **Completed:** 2026-11-29 git:185b98e
 
     - **Split from:** id:em1j0, its item (1), on 2026-11-29: each item is a precision change with its own differential, more than one session together.
     - **Placed:** directly after id:em1j0, a follow-up to it.
@@ -219,6 +220,12 @@ Open work, in the order it is done, tracked on the orphan `tasks` branch (SPEC-T
     - **Since id:4da3v (`5e7f8de`):** a `Vec` freed beside its own view is refused by type (probes 435, 436), so accepting this return adds no route into that class. Moving such a value whole is already possible (it is built in a local and moved by value into a callee).
     - **Do first:** decide how the return rule tells a heap `Vec`'s own buffer (its allocation site in this frame, `Vec.new()` then `push`) from the arena it lives in (`Vec.new_in(&a)`), and probe both against `vec_wrap_slice_returned_refused.zrl` and `vec_arena_element_returned_refused.zrl`, which must stay refused.
     - **Checks:** C1 `mk` compiles and exits 0. C2 the two tests above stay refused. C3 `make test` and `REJECT_DIFF_NO_CACHE=1 make preflight-changed`, the differential's newly accepted list read and each shown sound. C4 with the change out, C1 fails.
+    - **Decided and done (2026-11-29, `185b98e` on `provenance`):** in `os_drop_owned_frames`, for a collection `X` moved whole into the value, an allocation site `Y` in `S(X)` (a local, not a parameter, with `Frame(Y)` in its own `S`) goes too when `Y` is a standard collection, not an `Arena`, and itself moved whole into the value (`OS_T_MOVED`): `Vec.new()`'s result `_2`, moved into `v` and `v` into `VL`. `--emit-origins` of `mk` at `45182aa`: `_2 O={} S={Frame(_2)}`, `s O={Frame(_2)}`, `return O={Frame(_2)} S={Frame(_2)}`, so `Frame(_2)` was the frame the return rule refused. The site must have moved into the value, so a buffer the value does not own keeps its frame.
+      - _C1:_ `vec_returned_beside_own_view_accepted.zrl` (the repro, `build/em1j0/i1.zrl`) and `vec_returned_in_tuple_beside_own_view_accepted.zrl` (a tuple, `Vec.with_capacity`) exit 0 in `make test`.
+      - _C2:_ `vec_wrap_slice_returned_refused.zrl` and `vec_arena_element_returned_refused.zrl` still refused by the return rule (`make test`). Siblings (`build/em1j0/t_*.zrl`): refused: a view of another local `Vec` (`vec_returned_beside_other_vec_view_refused.zrl`), a `Vec` popped out of another beside a dead view (`vec_popped_returned_beside_dead_view_refused.zrl`), a `Vec.new_in(&a)` of a local arena; `r.v.free()` on the returned value then `r.s[0]` ("cannot release 'r.v'", id:4da3v). Still refused, an over-refusal like the by-value `Arena` parameter's: a by-value `Vec` parameter returned beside its own view (`t_param.zrl`), in the design note.
+      - _C3:_ `make test`: `Total: 4223 run, 4223 passed, 0 failed, 2 skipped (149.3s)`; `sh scripts/run_safety_matrix.sh`: `All probes complete: 551/551 passed. Mismatches: 0`. `REJECT_DIFF_NO_CACHE=1 make preflight-changed PREFLIGHT_BASE=45182aa`: exit 0; `reject-diff: base verdicts: fresh (no cache); base front end 114 s`, `[PASS] reject-diff: 0 newly accepted (none that must be refused, or all allowed), 0 newly refused, of 69191 programs against 45182aaddf0f2df5b4e0169d72c5ebaaeb7646e5` (the accepted shapes are the new tests, not in the base), "All mutations caught.", `[PASS] fuzz-calibrate: all 23 calibration programs are in their fixed state (21 refused, 2 accepted with one drop)`.
+      - _C4:_ with the change out (`build/g4r8d/zoril.new`, the `2b8dcfc` compiler, which has the same `os_drop_owned_frames` for collections as `45182aa`): both accepted tests refused, `error: provenance: the returned value holds an address of this frame (return rule)`.
+      - The fuzz record is stale for this change to `src/`.
 
 - [ ] +safety +AI-D @provenance A local built with views of its own owner can be borrowed mutably id:xz6wm
     > **Created:** 2026-11-29
