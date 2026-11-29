@@ -6,6 +6,48 @@ Deferred work, in the order it is expected to be taken up after `active.tm.md` e
 
 Rules id:z0075 deferred: each root is seen today only in the tree's own code (changed at the sites instead) or in a few grid cells accepted as a precision bound. Take one up when user code, the grid or a test shows its class.
 
+- [ ] +safety +AI-D @provenance An integer stored through a declared `#[stores(..)]` edge is not a borrow of where it was read id:g4r8d
+    > **Created:** 2026-11-29
+    > **Branch:** `provenance`
+
+    - **Found by:** aquaforge-viewer (an SDL sonar player written in Zoril), adding seek to its player on `provenance` at `bcc6521` (its `.tasks/zoril_handoff.tm.md`, moved here 2026-11-29). The player keeps `usize` sample offsets read from a channel's pings in a `Vec<Entry>`; any method that pushes one cannot be followed by a call that frees the pings in the same function, so the app does the seek in a later step and keeps `Entry.ref_len` as `u32`. Once this lands both can go back to the plain spelling.
+    - **Placed:** at the top of this section, which takes up a deferred rule once user code shows its class. It is not in `active.tm.md` because nothing there depends on it and the app has a workaround; promoting it is the maintainer's call.
+    - **Now:** the over-refusal `doc/design/provenance.md` names under Z-0071. An integer stored in the body records no edge, but a declared `#[stores(..)]` edge (here `Vec.push`) is recorded whatever the stored argument's type, "kept until a task prunes integer arguments there with its own differential". The refusal shows up in liveness: the caller is taken to hold a borrow of the receiver at the pushing call. Repro (refused at `bcc6521`: `28:5: error: cannot mutably borrow 'p' while it is already borrowed`, `27:5: note: borrow of 'p' taken here`):
+
+    ```zoril
+    // A usize offset copied out of one Vec's element and pushed into another is counted as a
+    // borrow of the first, so freeing the first afterwards is refused, though no address is kept.
+    import "vec.zrl";
+    use vec::Vec;
+
+    struct Ping { t: u32, off: usize }
+    struct Entry { off: usize }
+    struct Player { pings: Vec<Ping>, entries: Vec<Entry> }
+
+    impl Player {
+        fn push_ping(self: &mut Player, i: usize) {
+            let p = match self.pings.get(i) { Option.Some(p) => *p, Option.None => { return; } };
+            self.entries.push(Entry { off: p.off });
+        }
+        fn replace(self: &mut Player) {
+            self.pings.free();
+            self.pings = Vec.new();
+        }
+    }
+
+    fn main() -> i32 {
+        let mut p = Player { pings: Vec.new(), entries: Vec.new() };
+        p.pings.push(Ping { t: 0, off: 3 });
+        p.push_ping(0);
+        p.replace();
+        return (p.entries.len() as i32) - 1;
+    }
+    ```
+
+    - **Checked at `bcc6521` (2026-11-29, `zbuild -I stdlib --hosted`):** the repro is refused as above. Accepted: `u32` for both `off` fields (narrow scalars carry no origins); `(p.off as u32) as usize`; pushing a constant; `replace()` without `self.pings.free()`; the same value stored in the body (`self.last = Entry { off: p.off }` into an `Entry` field, no `Vec.push`), which confirms it is the declared edge. Also refused: a bare `usize` pushed into a `Vec<usize>` (`self.entries.push(p.off)`), the same class without the struct.
+    - **Do:** at a call through a declared `#[stores(a -> b)]` edge, drop the edge when the stored argument's type holds only integers at any depth (the test id:z0087 uses for results: `Entry { off: usize }` holds no pointer, slice, box or `fn` value). Decide whether a `ParamAddr` tie (`p as usize` of a frame address) keeps the edge, as it does in the result rule; either way `int_store_through_call_accepted.zrl` and `int_store_in_body_refused.zrl` stay as they are, and the Z-0071 paragraph in `doc/design/provenance.md` is rewritten to say what is still refused. This removes origins, so the series rule applies: measure it alone, and probe the sibling routes (a struct holding an integer beside a slice or a raw pointer must keep the edge; the integer built in the callee; returned from a call).
+    - **Check:** the repro and its `Vec<usize>` twin compile and exit 0; `make test`; `REJECT_DIFF_NO_CACHE=1 make preflight-changed`, listing every newly accepted program; `--provenance=warn` over `src/`, `tools/` and `tests/` before and after, listing what flips.
+
 - [ ] +safety +tests +AI-D id:z0085 B1.9b A value copied out of a referenced collection is not an address into its buffer
     > **Created:** 2026-11-06
     > **Depends:** id:z0075
