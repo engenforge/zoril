@@ -1595,7 +1595,7 @@ impl Verifier {
             if p_block.instructions_len == 0 as usize { continue; }
             let last = p_block.instr_ids()[p_block.instructions_len - 1 as usize];
             let mut target_idx = 0xffffffff as usize;
-            for k in 0 as usize..i {
+            for k in 0 as usize..i + 1 as usize {
                 let b = blocks[k];
                 let is_target = match self.module.instrs[last as usize] {
                     ILInstr.Jmp(t) => b == t,
