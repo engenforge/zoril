@@ -4,3 +4,4 @@
 # no longer differs. Every other runnable program of tests/ and corpus/zrl/ agrees.
 tests/compiler/minimal_frontend_test.zrl imports the compiler's own source, whose impls form a mutual cycle that -c cannot build (KNOWN_ISSUES.md section 4: "A method's impl must be reachable through imports, not just through the type")
 tests/compiler/test_frontend.zrl imports the compiler's own source, whose impls form a mutual cycle that -c cannot build (KNOWN_ISSUES.md section 4: "A method's impl must be reachable through imports, not just through the type")
+tests/compiler/test_param_drop_flag.zrl imports the compiler's own source, whose impls form a mutual cycle that -c cannot build (KNOWN_ISSUES.md section 4: "A method's impl must be reachable through imports, not just through the type")

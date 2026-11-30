@@ -1,0 +1,102 @@
+import "ast.zrl";
+import "intern.zrl";
+import "lexer.zrl";
+import "parser.zrl";
+import "parser/base.zrl";
+import "resolve.zrl";
+import "mono.zrl";
+import "driver.zrl";
+import "driver/state.zrl";
+import "driver/module.zrl";
+import "lower_zir.zrl";
+import "lower_zir/decl.zrl" as lz_decl;
+import "zir.zrl";
+import "il_cfg.zrl";
+import "mem_raw.zrl";
+import "io.zrl";
+
+use ast::{AST, Decl};
+use intern::InternTable;
+use lexer::Lexer;
+use base::{LoadState, Parser};
+use resolve::Resolver;
+use mono::{Monomorphizer, mono_instantiate_type, mono_project_assoc_type};
+use state::Driver;
+use module::driver_lower_fn_instance;
+use lz_decl::ZirLowerer;
+use zir::{LOCAL_KIND_ARG, LOCAL_KIND_LETMUT};
+use il_cfg::ILModule;
+use mem_raw::{ArenaHeader, arena_init};
+use io::{write, stdout};
+
+fn main() -> i32 {
+    let arena_box = unsafe { arena_init(16 * 1024 * 1024) };
+    let arena = arena_box as *mut ArenaHeader;
+    let scratch_box = unsafe { arena_init(1024 * 1024) };
+    let scratch = scratch_box as *mut ArenaHeader;
+    let mut table = unsafe { InternTable.new_raw(arena) };
+    let mut ast = AST.new(arena);
+
+    let source = "struct Res { x: i32 }\nimpl Drop for Res { fn drop(self: &mut Res) {} }\nfn take(r: Res) {}\nfn main() -> i32 { return 0; }\n";
+    let lex = Lexer.new(source, table, arena);
+    let mut parser = unsafe {
+        &mut *Parser.new(lex, &mut *ast, table, "test_param_drop_flag.zrl", 0 as *mut u32, 0, 0 as *mut LoadState)
+    };
+    let decls = parser.parse_module();
+    let _ = decls;
+
+    let m: &mut ILModule = unsafe { &mut *ILModule.new(arena, ast.decls.len()) };
+    let resolver = unsafe { Resolver.new(arena, &mut *ast, m, table, "test_param_drop_flag.zrl") };
+    let monomorphizer = unsafe { Monomorphizer.new(arena, m, &mut *resolver, table) };
+    unsafe {
+        (*resolver).set_type_instantiator(mono_instantiate_type, monomorphizer as *mut u8);
+        (*resolver).set_assoc_projector(mono_project_assoc_type);
+        if (*resolver).had_error { return 1; }
+    }
+
+    let driver = unsafe { Driver.new(arena, &mut *resolver, m, table, &mut *monomorphizer) };
+    unsafe {
+        (*monomorphizer).set_lowerer(driver_lower_fn_instance, driver as *mut u8);
+        (*driver).lower_module();
+        if (*driver).had_error || (*resolver).had_error { return 2; }
+    }
+
+    let take_id = table.intern("take");
+    let mut found = false;
+    let decls_slice = unsafe { (*ast).decls.as_slice() };
+    for d in decls_slice {
+        match *d {
+            Decl.Fn(f) => {
+                if f.name == take_id {
+                    found = true;
+                    let mut zir_low = unsafe {
+                        ZirLowerer.new(
+                            scratch,
+                            arena,
+                            &mut *resolver,
+                            table,
+                            &mut *monomorphizer,
+                            m
+                        )
+                    };
+                    let zf = zir_low.lower_function(&f, f.name);
+                    if zf.locals.len < 2 as usize {
+                        write(stdout(), "expected at least 2 locals\n");
+                        return 3;
+                    }
+                    if zf.locals[0].kind != LOCAL_KIND_ARG || zf.locals[0].is_copy {
+                        write(stdout(), "expected non-copy param local 0\n");
+                        return 4;
+                    }
+                    if zf.locals[1].kind != LOCAL_KIND_LETMUT || !zf.locals[1].is_drop_flag {
+                        write(stdout(), "expected parameter drop flag local 1 with is_drop_flag = true\n");
+                        return 5;
+                    }
+                }
+            },
+            _ => {},
+        }
+    }
+    if !found { return 6; }
+    return 0;
+}

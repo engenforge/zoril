@@ -1061,6 +1061,7 @@ impl ZirLowerer {
             if !p_local.is_copy && self.needs_drop_flag(p_local.ty) {
                 let bool_ty = self.get_primitive_type(ILPrimitive.Bool);
                 let flag = self.define_local(0 as *mut Symbol, bool_ty, LOCAL_KIND_LETMUT);
+                self.locals[flag as usize - 1 as usize].is_drop_flag = true;
                 self.local_drop_flag[i] = flag;
             }
         }
