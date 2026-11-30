@@ -1,0 +1,326 @@
+import "ast.zrl";
+import "intern.zrl";
+import "lexer.zrl";
+import "parser.zrl";
+import "parser/base.zrl";
+import "resolve.zrl";
+import "mono.zrl";
+import "driver.zrl";
+import "driver/state.zrl";
+import "driver/module.zrl";
+import "lower_zir.zrl";
+import "lower_zir/decl.zrl" as lz_decl;
+import "check_zir.zrl";
+import "zir.zrl";
+import "il_cfg.zrl";
+import "mem_raw.zrl";
+
+use ast::{AST, Decl, Span};
+use intern::InternTable;
+use lexer::Lexer;
+use base::{LoadState, Parser};
+use resolve::Resolver;
+use mono::{Monomorphizer, mono_instantiate_type, mono_project_assoc_type};
+use state::Driver;
+use module::driver_lower_fn_instance;
+use lz_decl::ZirLowerer;
+use check_zir::ZirVerifier;
+use zir::{LOCAL_KIND_ARG, LOCAL_KIND_LET, LOCAL_KIND_TMP, Local, PROJ_FIELD, Place, Projection, ZirBlock, ZirFunction, ZirModule, ZirRvalue, ZirStmt, ZirTerminator};
+use il_cfg::ILModule;
+use mem_raw::{ArenaHeader, arena_init, zoril_allocator_alloc};
+
+fn empty_span() -> Span {
+    return Span { start: 0 as u32, end: 0 as u32, line: 1 as u32, col: 1 as u32 };
+}
+
+fn plain_place(id: u32) -> Place {
+    return Place {
+        base: id,
+        projections: @slice(0 as *mut Projection, 0 as usize),
+    };
+}
+
+fn make_fn(
+    arena: *mut ArenaHeader,
+    name: u32,
+    params: [Local],
+    locals: [Local],
+    stmts: [ZirStmt],
+    term: ZirTerminator
+) -> ZirFunction {
+    let blk_ptr = unsafe {
+        zoril_allocator_alloc(arena, sizeof(ZirBlock) as u64)
+    } as *mut ZirBlock;
+    let lit_ptr = unsafe {
+        zoril_allocator_alloc(arena, (stmts.len * 4 + 4) as u64)
+    } as *mut u32;
+    for i in 0 as usize..stmts.len {
+        unsafe { *(((lit_ptr as usize) + i * 4) as *mut u32) = 0 as u32; }
+    }
+    unsafe {
+        *blk_ptr = ZirBlock {
+            id: 0 as u32,
+            statements: stmts,
+            literal_comments: @slice(lit_ptr, stmts.len),
+            terminator: term,
+            name_hint: 0 as u32,
+        };
+    }
+    return ZirFunction {
+        name: name,
+        params: params,
+        locals: locals,
+        blocks: unsafe { @slice(blk_ptr, 1 as usize) },
+        ret_ty: 0 as u32,
+        doc_comment: 0 as u32,
+        span: empty_span(),
+        has_unsafe: false,
+    };
+}
+
+fn main() -> i32 {
+    let arena_box = unsafe { arena_init(16 * 1024 * 1024) };
+    let arena = arena_box as *mut ArenaHeader;
+    let scratch_box = unsafe { arena_init(2 * 1024 * 1024) };
+    let scratch = scratch_box as *mut ArenaHeader;
+    let mut table = unsafe { InternTable.new_raw(arena) };
+    let mut ast = AST.new(arena);
+
+    let source = "struct Inner { v: i32 }\nstruct Res { x: Inner }\nimpl Drop for Res { fn drop(self: &mut Res) {} }\nfn take(r: Res) {}\nfn make_ref(r: &Res) {}\nfn main() -> i32 { return 0; }\n";
+    let lex = Lexer.new(source, table, arena);
+    let mut parser = unsafe {
+        &mut *Parser.new(
+            lex,
+            &mut *ast,
+            table,
+            "test_dn1_verifier.zrl",
+            0 as *mut u32,
+            0,
+            0 as *mut LoadState
+        )
+    };
+    let _ = parser.parse_module();
+
+    let m: &mut ILModule = unsafe { &mut *ILModule.new(arena, ast.decls.len()) };
+    let resolver = unsafe { Resolver.new(arena, &mut *ast, m, table, "test_dn1_verifier.zrl") };
+    let monomorphizer = unsafe { Monomorphizer.new(arena, m, &mut *resolver, table) };
+    unsafe {
+        (*resolver).set_type_instantiator(mono_instantiate_type, monomorphizer as *mut u8);
+        (*resolver).set_assoc_projector(mono_project_assoc_type);
+        if (*resolver).had_error { return 1; }
+    }
+
+    let driver = unsafe { Driver.new(arena, &mut *resolver, m, table, &mut *monomorphizer) };
+    unsafe {
+        (*monomorphizer).set_lowerer(driver_lower_fn_instance, driver as *mut u8);
+        (*driver).lower_module();
+        if (*driver).had_error || (*resolver).had_error { return 2; }
+    }
+
+    // Lower `take(r: Res)` to obtain Res's resolved type ID and a valid ZirFunction.
+    let take_id = table.intern("take");
+    let mut take_zf_opt_found = false;
+    let mut res_ty = 0 as u32;
+    let mut r_name = 0 as u32;
+    let decls_slice = unsafe { (*ast).decls.as_slice() };
+    for d in decls_slice {
+        match *d {
+            Decl.Fn(f) => {
+                if f.name == take_id {
+                    let mut zir_low = unsafe {
+                        ZirLowerer.new(
+                            scratch,
+                            arena,
+                            &mut *resolver,
+                            table,
+                            &mut *monomorphizer,
+                            m
+                        )
+                    };
+                    let zf = zir_low.lower_function(&f, f.name);
+                    res_ty = zf.locals[0].ty;
+                    r_name = zf.locals[0].name_id;
+                    let mut zm = ZirModule { funcs: @slice(0 as *mut ZirFunction, 0 as usize) };
+                    let mut v = ZirVerifier.new(
+                        scratch,
+                        &mut zm,
+                        m,
+                        table,
+                        0 as *mut check_zir::OriginSets
+                    );
+                    v.verify_dn1(&zf);
+                    if v.had_error { return 3; }
+                    take_zf_opt_found = true;
+                }
+            },
+            _ => {},
+        }
+    }
+    if !take_zf_opt_found || res_ty == 0 as u32 { return 4; }
+
+    let sp = empty_span();
+    let local_r = Local {
+        id: 1 as u32,
+        name_id: r_name,
+        ty: res_ty,
+        kind: LOCAL_KIND_ARG,
+        is_copy: false,
+        is_drop_flag: false,
+        is_capture_alias: false,
+        is_pattern_binding: false,
+        closure_span: sp,
+    };
+    let params_arr = unsafe { zoril_allocator_alloc(arena, sizeof(Local) as u64) } as *mut Local;
+    unsafe { *params_arr = local_r; }
+    let params = unsafe { @slice(params_arr, 1 as usize) };
+    let locals = unsafe { @slice(params_arr, 1 as usize) };
+
+    // Case 1: DoubleDrop — Drop(r) twice.
+    {
+        let stmts_ptr = unsafe {
+            zoril_allocator_alloc(arena, (2 * sizeof(ZirStmt)) as u64)
+        } as *mut ZirStmt;
+        let stmts = unsafe { @slice(stmts_ptr, 2 as usize) };
+        stmts[0] = ZirStmt.Drop(plain_place(1 as u32), sp);
+        stmts[1] = ZirStmt.Drop(plain_place(1 as u32), sp);
+        let zf = make_fn(
+            arena,
+            take_id,
+            params,
+            locals,
+            stmts,
+            ZirTerminator.Ret(plain_place(0 as u32))
+        );
+        let mut zm = ZirModule { funcs: @slice(0 as *mut ZirFunction, 0 as usize) };
+        let mut v = ZirVerifier.new(scratch, &mut zm, m, table, 0 as *mut check_zir::OriginSets);
+        v.verify_dn1(&zf);
+        if !v.had_error { return 10; }
+    }
+
+    // Case 2: DropLeak — parameter r reaches Ret neither dropped nor moved.
+    {
+        let stmts = @slice(0 as *mut ZirStmt, 0 as usize);
+        let zf = make_fn(
+            arena,
+            take_id,
+            params,
+            locals,
+            stmts,
+            ZirTerminator.Ret(plain_place(0 as u32))
+        );
+        let mut zm = ZirModule { funcs: @slice(0 as *mut ZirFunction, 0 as usize) };
+        let mut v = ZirVerifier.new(scratch, &mut zm, m, table, 0 as *mut check_zir::OriginSets);
+        v.verify_dn1(&zf);
+        if !v.had_error { return 11; }
+    }
+
+    // Case 3: DropDecompose — Drop(r.x) on a Drop struct.
+    {
+        let proj_ptr = unsafe {
+            zoril_allocator_alloc(arena, sizeof(Projection) as u64)
+        } as *mut Projection;
+        unsafe { *proj_ptr = Projection.Field(0 as u32); }
+        let field_pl = Place {
+            base: 1 as u32,
+            projections: unsafe { @slice(proj_ptr, 1 as usize) }
+        };
+        let stmts_ptr = unsafe {
+            zoril_allocator_alloc(arena, (2 * sizeof(ZirStmt)) as u64)
+        } as *mut ZirStmt;
+        let stmts = unsafe { @slice(stmts_ptr, 2 as usize) };
+        stmts[0] = ZirStmt.Drop(field_pl, sp);
+        stmts[1] = ZirStmt.Drop(plain_place(1 as u32), sp);
+        let zf = make_fn(
+            arena,
+            take_id,
+            params,
+            locals,
+            stmts,
+            ZirTerminator.Ret(plain_place(0 as u32))
+        );
+        let mut zm = ZirModule { funcs: @slice(0 as *mut ZirFunction, 0 as usize) };
+        let mut v = ZirVerifier.new(scratch, &mut zm, m, table, 0 as *mut check_zir::OriginSets);
+        v.verify_dn1(&zf);
+        if !v.had_error { return 12; }
+    }
+
+    // Case 4: DropBorrowed — Drop(r) while an active borrow of r is still live.
+    {
+        let make_ref_id = table.intern("make_ref");
+        let mut ref_ty = 0 as u32;
+        for d in decls_slice {
+            match *d {
+                Decl.Fn(f) => {
+                    if f.name == make_ref_id {
+                        let mut zir_low = unsafe {
+                            ZirLowerer.new(
+                                scratch,
+                                arena,
+                                &mut *resolver,
+                                table,
+                                &mut *monomorphizer,
+                                m
+                            )
+                        };
+                        let zf_ref = zir_low.lower_function(&f, f.name);
+                        ref_ty = zf_ref.locals[0].ty;
+                    }
+                },
+                _ => {},
+            }
+        }
+        if ref_ty == 0 as u32 { return 13; }
+        let loc_ptr = unsafe {
+            zoril_allocator_alloc(arena, (3 * sizeof(Local)) as u64)
+        } as *mut Local;
+        let loc_arr = unsafe { @slice(loc_ptr, 3 as usize) };
+        loc_arr[0] = local_r;
+        loc_arr[1] = Local {
+            id: 2 as u32,
+            name_id: 0 as u32,
+            ty: ref_ty,
+            kind: LOCAL_KIND_LET,
+            is_copy: true,
+            is_drop_flag: false,
+            is_capture_alias: false,
+            is_pattern_binding: false,
+            closure_span: sp,
+        };
+        loc_arr[2] = Local {
+            id: 3 as u32,
+            name_id: 0 as u32,
+            ty: ref_ty,
+            kind: LOCAL_KIND_TMP,
+            is_copy: true,
+            is_drop_flag: false,
+            is_capture_alias: false,
+            is_pattern_binding: false,
+            closure_span: sp,
+        };
+        let stmts_ptr = unsafe {
+            zoril_allocator_alloc(arena, (3 * sizeof(ZirStmt)) as u64)
+        } as *mut ZirStmt;
+        let stmts = unsafe { @slice(stmts_ptr, 3 as usize) };
+        stmts[0] = ZirStmt.Let(2 as u32, ZirRvalue.Ref(plain_place(1 as u32), 0 as u32), sp);
+        stmts[1] = ZirStmt.Drop(plain_place(1 as u32), sp);
+        stmts[2] = ZirStmt.Let(3 as u32, ZirRvalue.Use(plain_place(2 as u32)), sp);
+        let zf = make_fn(
+            arena,
+            take_id,
+            params,
+            loc_arr,
+            stmts,
+            ZirTerminator.Ret(plain_place(0 as u32))
+        );
+        let zf_ptr = unsafe {
+            zoril_allocator_alloc(arena, sizeof(ZirFunction) as u64)
+        } as *mut ZirFunction;
+        unsafe { *zf_ptr = zf; }
+        let mut zm = ZirModule { funcs: unsafe { @slice(zf_ptr, 1 as usize) } };
+        let mut v = ZirVerifier.new(scratch, &mut zm, m, table, 0 as *mut check_zir::OriginSets);
+        v.verify();
+        if !v.had_error { return 14; }
+    }
+
+    return 0;
+}

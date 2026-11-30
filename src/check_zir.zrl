@@ -143,6 +143,7 @@ pub struct ZirVerifier {
     // while its borrower is live, so `let r = v.get(0); use(r); v.push(1);` is accepted.
     pub live_words: usize,
     pub live_out: *mut u64,   // per block: live after its terminator's successors begin
+    pub live_in: *mut u64,    // per block: live before its first statement begins
     pub live_rows: *mut u64,  // the current block: row k = live after statement k
     pub live_rows_cap: usize,
     pub cur_live: *mut u64,
@@ -186,6 +187,7 @@ impl ZirVerifier {
             file_path: "",
             live_words: 0 as usize,
             live_out: 0 as *mut u64,
+            live_in: 0 as *mut u64,
             live_rows: 0 as *mut u64,
             live_rows_cap: 0 as usize,
             cur_live: 0 as *mut u64,
@@ -1834,6 +1836,10 @@ impl ZirVerifier {
         return (self.live_out as usize + block * self.live_words * 8) as *mut u64;
     }
 
+    fn live_in_of(self: &ZirVerifier, block: usize) -> *mut u64 {
+        return (self.live_in as usize + block * self.live_words * 8) as *mut u64;
+    }
+
     // live-after of the last statement: the terminator's uses plus the block's live-out.
     fn block_tail_live(self: &ZirVerifier, b: &ZirBlock, block: usize, set: *mut u64) {
         unsafe {
@@ -1849,6 +1855,7 @@ impl ZirVerifier {
         let bytes = blocks_len * self.live_words * 8;
         self.live_out = unsafe { zoril_allocator_alloc(self.arena, bytes as u64) } as *mut u64;
         let live_in = unsafe { zoril_allocator_alloc(self.arena, bytes as u64) } as *mut u64;
+        self.live_in = live_in;
         unsafe {
             memset(self.live_out as *mut u8, 0, bytes as u64);
             memset(live_in as *mut u8, 0, bytes as u64);
@@ -2026,9 +2033,13 @@ impl ZirVerifier {
         }
 
         // Then once more from the fixed point, reporting.
+        let err_before = self.had_error;
         self.reporting_enabled = true;
         for bk in 0 as usize..blocks_len { self.run_block(func, bk, block_entry_states[bk]); }
         self.cur_live = 0 as *mut u64;
+        if self.had_error == err_before {
+            self.verify_dn1(func);
+        }
     }
 
     // The state at function entry: the parameters owned, everything else uninitialized.
@@ -2878,9 +2889,11 @@ impl ZirVerifier {
             ZirStmt.Assign(place, rv, span) => {
                 self.check_assign(&place, &rv, span, state, locals, b, si, func);
             },
-            ZirStmt.Drop(place, span) => { self.check_drop(&place, false, span, state, locals); },
+            ZirStmt.Drop(place, span) => {
+                self.check_drop(&place, false, span, state, locals, b);
+            },
             ZirStmt.DropIfLive(place, span) => {
-                self.check_drop(&place, true, span, state, locals);
+                self.check_drop(&place, true, span, state, locals, b);
             },
             ZirStmt.Intrinsic(name_id, args, span) => {
                 let name = self.intern_table.lookup(name_id);
@@ -3792,7 +3805,8 @@ impl ZirVerifier {
         if_live: bool,
         span: Span,
         state: &mut ZirAnalysisState,
-        locals: [Local]
+        locals: [Local],
+        b_cur: &ZirBlock
     ) {
         if place.base == 0 as u32 || place.base > locals.len as u32 { return; }
         let loc = &locals[place.base as usize - 1 as usize];
@@ -3825,6 +3839,47 @@ impl ZirVerifier {
             }
         }
         if st == OWN_OWNED { self.check_drop_not_linear(place, span, locals); }
+        if self.reporting_enabled
+            && !self.had_error
+            && place.projections.len == 0 as usize
+            && (!if_live || st == OWN_OWNED || (st == OWN_MOVED && state.maybe_live[idx])) {
+            let ret_base = match b_cur.terminator {
+                ZirTerminator.Ret(rp) => rp.base,
+                ZirTerminator.Jmp(t) => {
+                    if (t as usize) < self.cur_blocks.len {
+                        match self.cur_blocks[t as usize].terminator {
+                            ZirTerminator.Ret(rp) => rp.base,
+                            ZirTerminator.Jmp(_)
+                                | ZirTerminator.Branch(_, _, _)
+                                | ZirTerminator.Unreachable => 0 as u32,
+                        }
+                    } else {
+                        0 as u32
+                    }
+                },
+                ZirTerminator.Branch(_, _, _) | ZirTerminator.Unreachable => 0 as u32,
+            };
+            let mut bi = 0 as usize;
+            while bi < state.borrows.len() {
+                let b = &state.borrows[bi];
+                if b.borrower != place.base
+                    && b.borrower != OUTSIDE_BORROWER
+                    && (ret_base == 0 as u32 || b.borrower != ret_base)
+                    && self.borrow_counts(b, state, locals)
+                    && self.places_overlap(place, &b.base)
+                    && !b.derived {
+                    self.report_var_error(
+                        "[DN1 Inv-DropBorrowed] cannot drop value while borrowed",
+                        place.base,
+                        "",
+                        span,
+                        locals
+                    );
+                    break;
+                }
+                bi = bi + 1 as usize;
+            }
+        }
         // Only the binding's own drop is recorded on the local. A drop of a *projected* place -
         // `*rm = a` drops the old `*rm` before storing - is a drop of the referent, which is not a
         // local and cannot be named here. Recording it against `rm` marked the pointer local dropped,
@@ -12647,5 +12702,918 @@ fn os_print_edge_code(code: usize) {
         let _ = write_u64(&mut out, (code % 64 as usize) as u64);
         if code % 64 as usize == 63 as usize { print("+"); }
         print(")");
+    }
+}
+
+// DN1 lowered-ZIR drop/move/destroy invariant verifier.
+// Verifies independently of source-level ownership that lowered ZIR drops or moves
+// every `!is_copy` / `needs_drop` value on every path without double drops, leaks,
+// decomposition of `Drop` values, or drops while borrowed.
+
+const DN1_UNINIT: u8 = 0;
+const DN1_LIVE: u8 = 1;
+const DN1_DEAD_0: u8 = 2;
+const DN1_MAYBE: u8 = 3;
+
+const DN1_FLAG_UNKNOWN: u8 = 0;
+const DN1_FLAG_ZERO: u8 = 1;
+const DN1_FLAG_ONE: u8 = 2;
+
+struct Dn1State {
+    drop_state: [mut u8],
+    flag_val: [mut u8],
+    flag_synced: [mut bool],
+    variant_no_drop: [mut bool],
+    ptr_root: [mut u32],
+    pending_src: [mut u32],
+    vcheck_scrut: [mut u32],
+    vcheck_enum_ty: [mut u32],
+    vcheck_v_idx: [mut u32],
+}
+
+struct Dn1Meta {
+    n: usize,
+    needs_drop: [mut bool],
+    has_drop: [mut bool],
+    is_ptr_local: [mut bool],
+    flag_of_local: [mut u32],
+    owner_of_flag: [mut u32],
+}
+
+impl Dn1State {
+    fn new_in(arena: *mut ArenaHeader, n: usize) -> *mut Dn1State {
+        let ds = unsafe { @slice(zoril_allocator_alloc(arena, n as u64) as *mut u8, n) };
+        let fv = unsafe { @slice(zoril_allocator_alloc(arena, n as u64) as *mut u8, n) };
+        let fs = unsafe { @slice(zoril_allocator_alloc(arena, n as u64) as *mut bool, n) };
+        let vnd = unsafe { @slice(zoril_allocator_alloc(arena, n as u64) as *mut bool, n) };
+        let pr = unsafe { @slice(zoril_allocator_alloc(arena, (n * 4) as u64) as *mut u32, n) };
+        let ps = unsafe { @slice(zoril_allocator_alloc(arena, (n * 4) as u64) as *mut u32, n) };
+        let vcs = unsafe { @slice(zoril_allocator_alloc(arena, (n * 4) as u64) as *mut u32, n) };
+        let vce = unsafe { @slice(zoril_allocator_alloc(arena, (n * 4) as u64) as *mut u32, n) };
+        let vcv = unsafe { @slice(zoril_allocator_alloc(arena, (n * 4) as u64) as *mut u32, n) };
+        unsafe {
+            memset(ds.ptr as *mut u8, 0, n as u64);
+            memset(fv.ptr as *mut u8, 0, n as u64);
+            memset(fs.ptr as *mut u8, 0, n as u64);
+            memset(vnd.ptr as *mut u8, 0, n as u64);
+            memset(pr.ptr as *mut u8, 0, (n * 4) as u64);
+            memset(ps.ptr as *mut u8, 0, (n * 4) as u64);
+            memset(vcs.ptr as *mut u8, 0, (n * 4) as u64);
+            memset(vce.ptr as *mut u8, 0, (n * 4) as u64);
+            memset(vcv.ptr as *mut u8, 0, (n * 4) as u64);
+        }
+        let st = unsafe {
+            zoril_allocator_alloc(arena, sizeof(Dn1State) as u64)
+        } as *mut Dn1State;
+        unsafe {
+            *st = Dn1State {
+                drop_state: ds,
+                flag_val: fv,
+                flag_synced: fs,
+                variant_no_drop: vnd,
+                ptr_root: pr,
+                pending_src: ps,
+                vcheck_scrut: vcs,
+                vcheck_enum_ty: vce,
+                vcheck_v_idx: vcv,
+            };
+        }
+        return st;
+    }
+
+    fn clone(self: &Dn1State, arena: *mut ArenaHeader, n: usize) -> *mut Dn1State {
+        let out = Dn1State.new_in(arena, n);
+        unsafe {
+            memcpy((*out).drop_state.ptr as *mut u8, self.drop_state.ptr as *u8, n as u64);
+            memcpy((*out).flag_val.ptr as *mut u8, self.flag_val.ptr as *u8, n as u64);
+            memcpy((*out).flag_synced.ptr as *mut u8, self.flag_synced.ptr as *u8, n as u64);
+            memcpy(
+                (*out).variant_no_drop.ptr as *mut u8,
+                self.variant_no_drop.ptr as *u8,
+                n as u64
+            );
+            memcpy((*out).ptr_root.ptr as *mut u8, self.ptr_root.ptr as *u8, (n * 4) as u64);
+            memcpy((*out).pending_src.ptr as *mut u8, self.pending_src.ptr as *u8, (n * 4) as u64);
+            memcpy(
+                (*out).vcheck_scrut.ptr as *mut u8,
+                self.vcheck_scrut.ptr as *u8,
+                (n * 4) as u64
+            );
+            memcpy(
+                (*out).vcheck_enum_ty.ptr as *mut u8,
+                self.vcheck_enum_ty.ptr as *u8,
+                (n * 4) as u64
+            );
+            memcpy(
+                (*out).vcheck_v_idx.ptr as *mut u8,
+                self.vcheck_v_idx.ptr as *u8,
+                (n * 4) as u64
+            );
+        }
+        return out;
+    }
+
+    fn equals(self: &Dn1State, other: &Dn1State, n: usize) -> bool {
+        let mut i = 0 as usize;
+        while i < n {
+            if self.drop_state[i] != other.drop_state[i] { return false; }
+            if self.flag_val[i] != other.flag_val[i] { return false; }
+            if self.flag_synced[i] != other.flag_synced[i] { return false; }
+            if self.variant_no_drop[i] != other.variant_no_drop[i] { return false; }
+            if self.ptr_root[i] != other.ptr_root[i] { return false; }
+            if self.pending_src[i] != other.pending_src[i] { return false; }
+            if self.vcheck_scrut[i] != other.vcheck_scrut[i] { return false; }
+            i = i + 1 as usize;
+        }
+        return true;
+    }
+}
+
+fn dn1_join_drop_state(a: u8, b: u8) -> u8 {
+    if a == b { return a; }
+    if a == DN1_UNINIT {
+        if b == DN1_DEAD_0 { return DN1_DEAD_0; }
+        return DN1_MAYBE;
+    }
+    if b == DN1_UNINIT {
+        if a == DN1_DEAD_0 { return DN1_DEAD_0; }
+        return DN1_MAYBE;
+    }
+    return DN1_MAYBE;
+}
+
+impl ZirVerifier {
+    pub fn verify_dn1(self: &mut ZirVerifier, func: &ZirFunction) {
+        let blocks_len = (*func).blocks.len;
+        if blocks_len == 0 as usize { return; }
+        let locals = (*func).locals;
+        let locals_len = locals.len;
+        let n = locals_len + 1 as usize;
+
+        let needs_drop = unsafe {
+            @slice(zoril_allocator_alloc(self.arena, n as u64) as *mut bool, n)
+        };
+        let has_drop = unsafe {
+            @slice(zoril_allocator_alloc(self.arena, n as u64) as *mut bool, n)
+        };
+        let is_ptr_local = unsafe {
+            @slice(zoril_allocator_alloc(self.arena, n as u64) as *mut bool, n)
+        };
+        let flag_of_local = unsafe {
+            @slice(zoril_allocator_alloc(self.arena, (n * 4) as u64) as *mut u32, n)
+        };
+        let owner_of_flag = unsafe {
+            @slice(zoril_allocator_alloc(self.arena, (n * 4) as u64) as *mut u32, n)
+        };
+        unsafe {
+            memset(needs_drop.ptr as *mut u8, 0, n as u64);
+            memset(has_drop.ptr as *mut u8, 0, n as u64);
+            memset(is_ptr_local.ptr as *mut u8, 0, n as u64);
+            memset(flag_of_local.ptr as *mut u8, 0, (n * 4) as u64);
+            memset(owner_of_flag.ptr as *mut u8, 0, (n * 4) as u64);
+        }
+
+        for li in 0 as usize..locals_len {
+            let loc = &locals[li];
+            let id = loc.id as usize;
+            if id < n {
+                has_drop[id] = self.has_drop_impl(loc.ty);
+                needs_drop[id] = !loc.is_copy
+                    && !loc.is_drop_flag
+                    && !loc.is_capture_alias
+                    && self.dn1_type_needs_drop(loc.ty, 0 as usize);
+                is_ptr_local[id] = self.dn1_local_is_pointer(loc.ty);
+            }
+        }
+
+        for bi in 0 as usize..blocks_len {
+            let b = &(*func).blocks[bi];
+            match b.terminator {
+                ZirTerminator.Branch(cond, then_b, _) => {
+                    if cond.projections.len == 0 as usize
+                        && cond.base > 0 as u32
+                        && (cond.base as usize) < n
+                        && locals[cond.base as usize - 1 as usize].is_drop_flag
+                        && (then_b as usize) < blocks_len {
+                        let tb = &(*func).blocks[then_b as usize];
+                        for si in 0 as usize..tb.statements.len {
+                            match tb.statements[si] {
+                                ZirStmt.DropIfLive(pl, _) | ZirStmt.Drop(pl, _) => {
+                                    if pl.projections.len == 0 as usize
+                                        && pl.base > 0 as u32
+                                        && (pl.base as usize) < n {
+                                        flag_of_local[pl.base as usize] = cond.base;
+                                        owner_of_flag[cond.base as usize] = pl.base;
+                                    }
+                                },
+                                ZirStmt.Let(_, _, _)
+                                    | ZirStmt.Assign(_, _, _)
+                                    | ZirStmt.Intrinsic(_, _, _)
+                                    | ZirStmt.EndBorrow(_, _) => {},
+                            }
+                        }
+                    }
+                },
+                ZirTerminator.Jmp(_) | ZirTerminator.Ret(_) | ZirTerminator.Unreachable => {},
+            }
+        }
+
+        let meta = Dn1Meta {
+            n: n,
+            needs_drop: needs_drop,
+            has_drop: has_drop,
+            is_ptr_local: is_ptr_local,
+            flag_of_local: flag_of_local,
+            owner_of_flag: owner_of_flag,
+        };
+
+        let entry_states = unsafe {
+            @slice(
+                zoril_allocator_alloc(self.arena, blocks_len * 8) as *mut *mut Dn1State,
+                blocks_len
+            )
+        };
+        let exit_states = unsafe {
+            @slice(
+                zoril_allocator_alloc(self.arena, blocks_len * 8) as *mut *mut Dn1State,
+                blocks_len
+            )
+        };
+        for k in 0 as usize..blocks_len {
+            entry_states[k] = 0 as *mut Dn1State;
+            exit_states[k] = 0 as *mut Dn1State;
+        }
+        entry_states[0] = self.dn1_initial_state(func, &meta);
+
+        let preds = self.predecessors(func);
+        self.compute_liveness(func, locals_len);
+
+        let prev_reporting = self.reporting_enabled;
+        let saved_had_error = self.had_error;
+        self.reporting_enabled = false;
+        let mut changed = true;
+        let mut iter = 0 as usize;
+        while changed && iter < 100 as usize {
+            changed = false;
+            for bj in 0 as usize..blocks_len {
+                if bj > 0 as usize {
+                    let new_entry = self.dn1_merge_states(
+                        func,
+                        bj,
+                        &preds[bj],
+                        &exit_states,
+                        &meta
+                    );
+                    if new_entry as usize != 0 as usize {
+                        let old_entry = entry_states[bj];
+                        if old_entry as usize == 0 as usize
+                            || !unsafe { (*new_entry).equals(&*old_entry, n) } {
+                            entry_states[bj] = new_entry;
+                            changed = true;
+                        }
+                    }
+                }
+                let exit = self.dn1_run_block(func, bj, entry_states[bj], &meta);
+                if exit as usize != 0 as usize {
+                    let old_exit = exit_states[bj];
+                    if old_exit as usize == 0 as usize
+                        || !unsafe { (*exit).equals(&*old_exit, n) } {
+                        exit_states[bj] = exit;
+                        changed = true;
+                    }
+                }
+            }
+            iter = iter + 1 as usize;
+        }
+
+        self.had_error = saved_had_error;
+        self.reporting_enabled = true;
+        for bk in 0 as usize..blocks_len {
+            self.dn1_run_block(func, bk, entry_states[bk], &meta);
+        }
+        self.cur_live = 0 as *mut u64;
+        self.reporting_enabled = prev_reporting;
+    }
+
+    fn dn1_type_needs_drop(self: &mut ZirVerifier, ty_id: u32, depth: usize) -> bool {
+        if ty_id == 0 as u32 || depth > 8 as usize { return false; }
+        let p_ty = self.type_decl_copy(ty_id);
+        let tag = p_ty.def.get_tag();
+        if tag == ILTYPE_ARRAY {
+            return self.dn1_type_needs_drop(p_ty.def.get_Array().element, depth + 1 as usize);
+        }
+        if tag == ILTYPE_TUPLE {
+            let elems = p_ty.def.get_Tuple();
+            let mut i = 0 as usize;
+            while i < elems.len {
+                if self.dn1_type_needs_drop(elems[i], depth + 1 as usize) { return true; }
+                i = i + 1 as usize;
+            }
+            return false;
+        }
+        if tag != ILTYPE_USER { return false; }
+        if self.has_drop_impl(ty_id) { return true; }
+        let user_id = p_ty.def.get_User().id;
+        if user_id == 0 as u32
+            || user_id == 0xffffffff as u32
+            || user_id as usize >= self.zil_module.typedefs.len() {
+            return false;
+        }
+        let p_def = self.zil_module.typedefs[user_id as usize];
+        if p_def.get_tag() == IL_TYPEDEF_STRUCT {
+            let fields = p_def.get_Struct().fields;
+            let mut i = 0 as usize;
+            while i < fields.len {
+                if self.dn1_type_needs_drop(fields[i].ty, depth + 1 as usize) { return true; }
+                i = i + 1 as usize;
+            }
+            return false;
+        }
+        if p_def.get_tag() == IL_TYPEDEF_ENUM {
+            let variants = p_def.get_Enum().variants;
+            let mut i = 0 as usize;
+            while i < variants.len {
+                let pay = variants[i].payload;
+                if pay != 0 as u32 && self.dn1_type_needs_drop(pay, depth + 1 as usize) {
+                    return true;
+                }
+                i = i + 1 as usize;
+            }
+            return false;
+        }
+        return false;
+    }
+
+    fn dn1_local_is_pointer(self: &ZirVerifier, ty_id: u32) -> bool {
+        if ty_id == 0 as u32 || ty_id as usize > self.zil_module.types.len() { return false; }
+        let tag = self.zil_module.types[ty_id as usize - 1 as usize].def.get_tag();
+        return is_any_pointer_tag(tag);
+    }
+
+    #[unsafe(borrows())]
+    fn dn1_initial_state(self: &ZirVerifier, func: &ZirFunction, meta: &Dn1Meta) -> *mut Dn1State {
+        let st = Dn1State.new_in(self.arena, meta.n);
+        for p in (*func).params {
+            let pid = p.id as usize;
+            if pid < meta.n && meta.needs_drop[pid] {
+                unsafe { (*st).drop_state[pid] = DN1_LIVE; }
+                let flag = meta.flag_of_local[pid];
+                if flag != 0 as u32 && (flag as usize) < meta.n {
+                    unsafe {
+                        (*st).flag_synced[pid] = true;
+                        (*st).flag_val[flag as usize] = DN1_FLAG_ONE;
+                    }
+                }
+            }
+        }
+        return st;
+    }
+
+    fn dn1_variant_needs_drop(self: &mut ZirVerifier, enum_ty: u32, v_idx: u32) -> bool {
+        if enum_ty == 0 as u32 || enum_ty as usize > self.zil_module.types.len() { return true; }
+        if self.has_drop_impl(enum_ty) { return true; }
+        let p_ty = self.type_decl_copy(enum_ty);
+        if p_ty.def.get_tag() != ILTYPE_USER { return true; }
+        let uid = p_ty.def.get_User().id;
+        if uid as usize >= self.zil_module.typedefs.len() { return true; }
+        let p_def = self.zil_module.typedefs[uid as usize];
+        if p_def.get_tag() != IL_TYPEDEF_ENUM { return true; }
+        let en = p_def.get_Enum();
+        if (v_idx as usize) >= en.variants.len { return true; }
+        let pay = en.variants[v_idx as usize].payload;
+        if pay == 0 as u32 { return false; }
+        return self.dn1_type_needs_drop(pay, 0 as usize);
+    }
+
+    fn dn1_other_variants_need_drop(self: &mut ZirVerifier, enum_ty: u32, v_idx: u32) -> bool {
+        if enum_ty == 0 as u32 || enum_ty as usize > self.zil_module.types.len() { return true; }
+        if self.has_drop_impl(enum_ty) { return true; }
+        let p_ty = self.type_decl_copy(enum_ty);
+        if p_ty.def.get_tag() != ILTYPE_USER { return true; }
+        let uid = p_ty.def.get_User().id;
+        if uid as usize >= self.zil_module.typedefs.len() { return true; }
+        let p_def = self.zil_module.typedefs[uid as usize];
+        if p_def.get_tag() != IL_TYPEDEF_ENUM { return true; }
+        let en = p_def.get_Enum();
+        for vi in 0 as usize..en.variants.len {
+            if vi as u32 != v_idx {
+                let pay = en.variants[vi].payload;
+                if pay != 0 as u32 && self.dn1_type_needs_drop(pay, 0 as usize) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    fn dn1_is_live_in_set(self: &ZirVerifier, set: *mut u64, id: u32) -> bool {
+        if set as usize == 0 as usize { return true; }
+        let w = (id as usize) / 64 as usize;
+        if w >= self.live_words { return false; }
+        let word = unsafe { *((set as usize + w * 8) as *u64) };
+        return ((word >> ((id as u64) % 64 as u64)) & 1 as u64) != 0 as u64;
+    }
+
+    #[unsafe(borrows())]
+    fn dn1_merge_states(
+        self: &mut ZirVerifier,
+        func: &ZirFunction,
+        bj: usize,
+        preds: &Vec<u32>,
+        exit_states: &[*mut Dn1State],
+        meta: &Dn1Meta
+    ) -> *mut Dn1State {
+        let mut acc: *mut Dn1State = 0 as *mut Dn1State;
+        let preds_slice = preds.as_slice();
+        for pi in 0 as usize..preds_slice.len {
+            let pred_idx = preds_slice[pi] as usize;
+            let raw_pred = exit_states[pred_idx];
+            if raw_pred as usize == 0 as usize { continue; }
+            let edge = unsafe { (*raw_pred).clone(self.arena, meta.n) };
+            let pb = &(*func).blocks[pred_idx];
+            match pb.terminator {
+                ZirTerminator.Branch(cond, then_b, else_b) => {
+                    if cond.projections.len == 0 as usize
+                        && cond.base > 0 as u32
+                        && (cond.base as usize) < meta.n {
+                        let cid = cond.base as usize;
+                        let owner = meta.owner_of_flag[cid];
+                        if then_b as usize == bj && else_b as usize != bj {
+                            if owner != 0 as u32 && (owner as usize) < meta.n {
+                                unsafe {
+                                    (*edge).flag_val[cid] = DN1_FLAG_ONE;
+                                    if (*edge).flag_synced[owner as usize] {
+                                        (*edge).drop_state[owner as usize] = DN1_LIVE;
+                                    }
+                                }
+                            }
+                            let vcs = unsafe { (*edge).vcheck_scrut[cid] };
+                            if vcs != 0 as u32 && (vcs as usize) < meta.n {
+                                let ety = unsafe { (*edge).vcheck_enum_ty[cid] };
+                                let vidx = unsafe { (*edge).vcheck_v_idx[cid] };
+                                if !self.dn1_variant_needs_drop(ety, vidx) {
+                                    unsafe { (*edge).variant_no_drop[vcs as usize] = true; }
+                                }
+                            }
+                        } else if else_b as usize == bj && then_b as usize != bj {
+                            if owner != 0 as u32 && (owner as usize) < meta.n {
+                                unsafe {
+                                    (*edge).flag_val[cid] = DN1_FLAG_ZERO;
+                                    if (*edge).flag_synced[owner as usize] {
+                                        (*edge).drop_state[owner as usize] = DN1_DEAD_0;
+                                        let lo = self.live_out_of(pred_idx);
+                                        for k in 1 as usize..meta.n {
+                                            if (*edge).pending_src[k] != 0 as u32
+                                                && !self.dn1_is_live_in_set(lo, k as u32) {
+                                                (*edge).pending_src[k] = 0 as u32;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            let vcs = unsafe { (*edge).vcheck_scrut[cid] };
+                            if vcs != 0 as u32 && (vcs as usize) < meta.n {
+                                let ety = unsafe { (*edge).vcheck_enum_ty[cid] };
+                                let vidx = unsafe { (*edge).vcheck_v_idx[cid] };
+                                if !self.dn1_other_variants_need_drop(ety, vidx) {
+                                    unsafe { (*edge).variant_no_drop[vcs as usize] = true; }
+                                }
+                            }
+                        }
+                    }
+                },
+                ZirTerminator.Jmp(_) | ZirTerminator.Ret(_) | ZirTerminator.Unreachable => {},
+            }
+            let li_bj = self.live_in_of(bj);
+            for k in 1 as usize..meta.n {
+                let psrc = unsafe { (*edge).pending_src[k] };
+                if psrc != 0 as u32 && !self.dn1_is_live_in_set(li_bj, k as u32) {
+                    if (psrc as usize) < meta.n
+                        && unsafe { (*edge).drop_state[psrc as usize] } == DN1_LIVE {
+                        unsafe { (*edge).drop_state[k] = DN1_DEAD_0; }
+                    }
+                    unsafe { (*edge).pending_src[k] = 0 as u32; }
+                }
+            }
+            if acc as usize == 0 as usize {
+                acc = edge;
+            } else {
+                for i in 0 as usize..meta.n {
+                    unsafe {
+                        (*acc).drop_state[i] = dn1_join_drop_state(
+                            (*acc).drop_state[i],
+                            (*edge).drop_state[i]
+                        );
+                        if (*acc).flag_val[i] != (*edge).flag_val[i] {
+                            (*acc).flag_val[i] = DN1_FLAG_UNKNOWN;
+                        }
+                        (*acc).flag_synced[i] = (*acc).flag_synced[i] && (*edge).flag_synced[i];
+                        (*acc).variant_no_drop[i] = (*acc).variant_no_drop[i]
+                            && (*edge).variant_no_drop[i];
+                        if (*acc).ptr_root[i] != (*edge).ptr_root[i] {
+                            (*acc).ptr_root[i] = 0 as u32;
+                        }
+                        if (*acc).pending_src[i] != (*edge).pending_src[i] {
+                            (*acc).pending_src[i] = 0 as u32;
+                        }
+                        if (*acc).vcheck_scrut[i] != (*edge).vcheck_scrut[i] {
+                            (*acc).vcheck_scrut[i] = 0 as u32;
+                        }
+                    }
+                }
+            }
+        }
+        return acc;
+    }
+
+    fn dn1_projection_root(
+        self: &ZirVerifier,
+        pl: &Place,
+        state: &Dn1State,
+        meta: &Dn1Meta
+    ) -> u32 {
+        let mut cur = pl.base;
+        let mut depth = 0 as usize;
+        while cur != 0 as u32 && (cur as usize) < meta.n && depth < 8 as usize {
+            let nxt = state.ptr_root[cur as usize];
+            if nxt == 0 as u32 || nxt == cur { break; }
+            cur = nxt;
+            depth = depth + 1 as usize;
+        }
+        return cur;
+    }
+
+    fn dn1_retire_dead_pending(self: &ZirVerifier, state: &mut Dn1State, meta: &Dn1Meta) {
+        for k in 1 as usize..meta.n {
+            let psrc = state.pending_src[k];
+            if psrc != 0 as u32 && !self.is_live(k as u32) {
+                if (psrc as usize) < meta.n && state.drop_state[psrc as usize] == DN1_LIVE {
+                    state.drop_state[k] = DN1_DEAD_0;
+                }
+                state.pending_src[k] = 0 as u32;
+            }
+        }
+    }
+
+    fn dn1_on_place_move(
+        self: &mut ZirVerifier,
+        pl: &Place,
+        span: Span,
+        state: &mut Dn1State,
+        locals: [Local],
+        meta: &Dn1Meta
+    ) {
+        if pl.base == 0 as u32 || (pl.base as usize) >= meta.n { return; }
+        if pl.projections.len == 0 as usize {
+            if meta.needs_drop[pl.base as usize] {
+                state.drop_state[pl.base as usize] = DN1_DEAD_0;
+            }
+            return;
+        }
+        let root = self.dn1_projection_root(pl, state, meta);
+        if root == 0 as u32 || (root as usize) >= meta.n { return; }
+        let rid = root as usize;
+        if pl.projections.len > 0 as usize {
+            let pty = self.get_place_type(pl, locals);
+            if pty != 0 as u32 && self.is_copy_type(pty) {
+                return;
+            }
+            if meta.has_drop[rid] {
+                self.report_var_error(
+                    "[DN1 Inv-DropDecompose] cannot move payload out of Drop value",
+                    root,
+                    "",
+                    span,
+                    locals
+                );
+                return;
+            }
+            if meta.flag_of_local[rid] != 0 as u32 { return; }
+            if pl.projections[0].get_tag() == PROJ_DEREF && state.drop_state[rid] == DN1_DEAD_0 {
+                return;
+            }
+            if pty != 0 as u32
+                && self.dn1_type_needs_drop(pty, 0 as usize)
+                && meta.needs_drop[rid] {
+                state.drop_state[rid] = DN1_DEAD_0;
+            }
+            return;
+        }
+        if meta.needs_drop[rid] {
+            state.drop_state[rid] = DN1_DEAD_0;
+        }
+    }
+
+    fn dn1_process_rvalue(
+        self: &mut ZirVerifier,
+        lhs_id: u32,
+        rv: &ZirRvalue,
+        span: Span,
+        state: &mut Dn1State,
+        locals: [Local],
+        meta: &Dn1Meta
+    ) {
+        match *rv {
+            ZirRvalue.Use(pl) => {
+                if lhs_id != 0 as u32 && (lhs_id as usize) < meta.n {
+                    let root = self.dn1_projection_root(&pl, state, meta);
+                    if meta.is_ptr_local[lhs_id as usize] {
+                        state.ptr_root[lhs_id as usize] = root;
+                    }
+                    if meta.needs_drop[lhs_id as usize]
+                        && pl.projections.len > 0 as usize
+                        && root != 0 as u32
+                        && (root as usize) < meta.n
+                        && state.drop_state[root as usize] == DN1_LIVE {
+                        state.pending_src[lhs_id as usize] = root;
+                    }
+                }
+                self.dn1_on_place_move(&pl, span, state, locals, meta);
+            },
+            ZirRvalue.Ref(pl, _) | ZirRvalue.RefMut(pl, _) => {
+                if lhs_id != 0 as u32 && (lhs_id as usize) < meta.n {
+                    state.ptr_root[lhs_id as usize] = self.dn1_projection_root(&pl, state, meta);
+                }
+            },
+            ZirRvalue.EnumPayload(pl, _, _) => {
+                if lhs_id != 0 as u32 && (lhs_id as usize) < meta.n {
+                    state.ptr_root[lhs_id as usize] = self.dn1_projection_root(&pl, state, meta);
+                }
+            },
+            ZirRvalue.VariantCheck(pl, enum_ty, v_idx) => {
+                if lhs_id != 0 as u32 && (lhs_id as usize) < meta.n {
+                    state.vcheck_scrut[lhs_id as usize] = self.dn1_projection_root(
+                        &pl,
+                        state,
+                        meta
+                    );
+                    state.vcheck_enum_ty[lhs_id as usize] = enum_ty;
+                    state.vcheck_v_idx[lhs_id as usize] = v_idx;
+                }
+            },
+            ZirRvalue.Const(_, _)
+                | ZirRvalue.Sizeof(_)
+                | ZirRvalue.StringConst(_)
+                | ZirRvalue.GlobalAddr(_)
+                | ZirRvalue.FuncAddr(_, _)
+                | ZirRvalue.GetEnv => {},
+            ZirRvalue.BinaryOp(_, lhs, rhs) => {
+                self.dn1_on_place_move(&lhs, span, state, locals, meta);
+                self.dn1_on_place_move(&rhs, span, state, locals, meta);
+            },
+            ZirRvalue.UnaryOp(_, op)
+                | ZirRvalue.Cast(op, _)
+                | ZirRvalue.PtrFromInt(op, _)
+                | ZirRvalue.ArrayRepeat(op, _, _) => {
+                self.dn1_on_place_move(&op, span, state, locals, meta);
+            },
+            ZirRvalue.Boxed(op) => {
+                self.dn1_on_place_move(&op, span, state, locals, meta);
+            },
+            ZirRvalue.EnumVariant(_, _, pl) => {
+                self.dn1_on_place_move(&pl, span, state, locals, meta);
+            },
+            ZirRvalue.Call(_, args)
+                | ZirRvalue.StructLiteral(_, args)
+                | ZirRvalue.Syscall(args)
+                | ZirRvalue.Intrinsic(_, args)
+                | ZirRvalue.Tuple(args)
+                | ZirRvalue.Array(_, args) => {
+                for a in args {
+                    self.dn1_on_place_move(a, span, state, locals, meta);
+                }
+            },
+            ZirRvalue.CallPtr(fn_pl, args) => {
+                self.dn1_on_place_move(&fn_pl, span, state, locals, meta);
+                for a in args {
+                    self.dn1_on_place_move(a, span, state, locals, meta);
+                }
+            },
+        }
+    }
+
+    #[unsafe(borrows())]
+    fn dn1_run_block(
+        self: &mut ZirVerifier,
+        func: &ZirFunction,
+        bi: usize,
+        entry: *mut Dn1State,
+        meta: &Dn1Meta
+    ) -> *mut Dn1State {
+        if entry as usize == 0 as usize { return 0 as *mut Dn1State; }
+        let locals = (*func).locals;
+        let state = unsafe { (*entry).clone(self.arena, meta.n) };
+        let b = &(*func).blocks[bi];
+        self.compute_block_rows(b, bi);
+        for si in 0 as usize..b.statements.len {
+            self.cur_live = self.live_row(si);
+            let stmt = &b.statements[si];
+            match *stmt {
+                ZirStmt.Let(local_id, rv, span) => {
+                    if local_id > 0 as u32
+                        && (local_id as usize) < meta.n
+                        && locals[local_id as usize - 1 as usize].is_drop_flag {
+                        match rv {
+                            ZirRvalue.Const(val, _) => {
+                                unsafe {
+                                    (*state).flag_val[local_id as usize] = if val == 0 as u64 {
+                                        DN1_FLAG_ZERO
+                                    } else {
+                                        DN1_FLAG_ONE
+                                    };
+                                    let owner = meta.owner_of_flag[local_id as usize];
+                                    if owner != 0 as u32 && (owner as usize) < meta.n {
+                                        (*state).flag_synced[owner as usize] = true;
+                                    }
+                                }
+                            },
+                            _ => {},
+                        }
+                    } else {
+                        self.dn1_process_rvalue(
+                            local_id,
+                            &rv,
+                            span,
+                            unsafe { &mut *state },
+                            locals,
+                            meta
+                        );
+                        if local_id > 0 as u32
+                            && (local_id as usize) < meta.n
+                            && meta.needs_drop[local_id as usize] {
+                            unsafe {
+                                (*state).drop_state[local_id as usize] = DN1_LIVE;
+                                (*state).variant_no_drop[local_id as usize] = false;
+                            }
+                        }
+                    }
+                    self.dn1_retire_dead_pending(unsafe { &mut *state }, meta);
+                },
+                ZirStmt.Assign(pl, rv, span) => {
+                    if pl.projections.len == 0 as usize
+                        && pl.base > 0 as u32
+                        && (pl.base as usize) < meta.n
+                        && locals[pl.base as usize - 1 as usize].is_drop_flag {
+                        match rv {
+                            ZirRvalue.Const(val, _) => {
+                                unsafe {
+                                    (*state).flag_val[pl.base as usize] = if val == 0 as u64 {
+                                        DN1_FLAG_ZERO
+                                    } else {
+                                        DN1_FLAG_ONE
+                                    };
+                                    let owner = meta.owner_of_flag[pl.base as usize];
+                                    if owner != 0 as u32 && (owner as usize) < meta.n {
+                                        (*state).flag_synced[owner as usize] = true;
+                                        if val == 0 as u64
+                                            && (*state).drop_state[owner as usize] == DN1_LIVE {
+                                            (*state).drop_state[owner as usize] = DN1_DEAD_0;
+                                        }
+                                    }
+                                }
+                            },
+                            _ => {},
+                        }
+                    } else {
+                        let lhs = if pl.projections.len == 0 as usize { pl.base } else { 0 as u32 };
+                        self.dn1_process_rvalue(
+                            lhs,
+                            &rv,
+                            span,
+                            unsafe { &mut *state },
+                            locals,
+                            meta
+                        );
+                        if pl.projections.len == 0 as usize
+                            && pl.base > 0 as u32
+                            && (pl.base as usize) < meta.n
+                            && meta.needs_drop[pl.base as usize] {
+                            unsafe {
+                                (*state).drop_state[pl.base as usize] = DN1_LIVE;
+                                (*state).variant_no_drop[pl.base as usize] = false;
+                            }
+                        }
+                    }
+                    self.dn1_retire_dead_pending(unsafe { &mut *state }, meta);
+                },
+                ZirStmt.Drop(pl, span) => {
+                    let root = self.dn1_projection_root(&pl, unsafe { &*state }, meta);
+                    if pl.projections.len > 0 as usize
+                        && root != 0 as u32
+                        && meta.has_drop[root as usize] {
+                        self.report_var_error(
+                            "[DN1 Inv-DropDecompose] cannot drop payload out of Drop value",
+                            root,
+                            "",
+                            span,
+                            locals
+                        );
+                    } else if pl.projections.len == 0 as usize
+                        && root != 0 as u32
+                        && meta.needs_drop[root as usize] {
+                        let rid = root as usize;
+                        if unsafe { (*state).drop_state[rid] } != DN1_LIVE {
+                            self.report_var_error(
+                                "[DN1 Inv-DoubleDrop] dropping value that is not definitely live",
+                                root,
+                                "",
+                                span,
+                                locals
+                            );
+                        }
+                        unsafe {
+                            (*state).drop_state[rid] = DN1_DEAD_0;
+                            let flag = meta.flag_of_local[rid];
+                            if flag != 0 as u32 && (flag as usize) < meta.n {
+                                (*state).flag_val[flag as usize] = DN1_FLAG_ZERO;
+                            }
+                        }
+                    }
+                },
+                ZirStmt.DropIfLive(pl, span) => {
+                    let root = self.dn1_projection_root(&pl, unsafe { &*state }, meta);
+                    if pl.projections.len > 0 as usize
+                        && root != 0 as u32
+                        && meta.has_drop[root as usize] {
+                        self.report_var_error(
+                            "[DN1 Inv-DropDecompose] cannot drop payload out of Drop value",
+                            root,
+                            "",
+                            span,
+                            locals
+                        );
+                    } else if pl.projections.len == 0 as usize
+                        && root != 0 as u32
+                        && meta.needs_drop[root as usize] {
+                        let rid = root as usize;
+                        let flag = meta.flag_of_local[rid];
+                        let ds = unsafe { (*state).drop_state[rid] };
+                        let synced = unsafe { (*state).flag_synced[rid] };
+                        let fval = if flag != 0 as u32 && (flag as usize) < meta.n {
+                            unsafe { (*state).flag_val[flag as usize] }
+                        } else {
+                            DN1_FLAG_UNKNOWN
+                        };
+                        if ds == DN1_DEAD_0 || ds == DN1_UNINIT {
+                            if flag == 0 as u32 || !synced || fval == DN1_FLAG_ONE {
+                                self.report_var_error(
+                                    "[DN1 Inv-DoubleDrop] dropping value that is not definitely live",
+                                    root,
+                                    "",
+                                    span,
+                                    locals
+                                );
+                            }
+                        }
+                        unsafe {
+                            (*state).drop_state[rid] = DN1_DEAD_0;
+                            if flag != 0 as u32 && (flag as usize) < meta.n {
+                                (*state).flag_val[flag as usize] = DN1_FLAG_ZERO;
+                            }
+                        }
+                    }
+                },
+                ZirStmt.Intrinsic(name_id, args, span) => {
+                    let name = self.intern_table.lookup(name_id);
+                    if name != "explicit_drop" {
+                        for a in args {
+                            self.dn1_on_place_move(a, span, unsafe { &mut *state }, locals, meta);
+                        }
+                    }
+                },
+                ZirStmt.EndBorrow(_, _) => {},
+            }
+        }
+        self.cur_live = self.live_out_of(bi);
+        match b.terminator {
+            ZirTerminator.Ret(ret_pl) => {
+                self.dn1_on_place_move(&ret_pl, (*func).span, unsafe { &mut *state }, locals, meta);
+                for id in 1 as usize..meta.n {
+                    if !meta.needs_drop[id] { continue; }
+                    if unsafe { (*state).variant_no_drop[id] } { continue; }
+                    let ds = unsafe { (*state).drop_state[id] };
+                    let synced = unsafe { (*state).flag_synced[id] };
+                    let flag = meta.flag_of_local[id];
+                    let fval = if flag != 0 as u32 && (flag as usize) < meta.n {
+                        unsafe { (*state).flag_val[flag as usize] }
+                    } else {
+                        DN1_FLAG_UNKNOWN
+                    };
+                    if ds == DN1_LIVE || (ds == DN1_MAYBE && (!synced || fval != DN1_FLAG_ZERO)) {
+                        self.report_var_error(
+                            "[DN1 Inv-DropLeak] value reaches return neither dropped nor moved",
+                            id as u32,
+                            "",
+                            (*func).span,
+                            locals
+                        );
+                    }
+                }
+                return 0 as *mut Dn1State;
+            },
+            ZirTerminator.Unreachable => { return 0 as *mut Dn1State; },
+            ZirTerminator.Jmp(_) | ZirTerminator.Branch(_, _, _) => {},
+        }
+        return state;
     }
 }
