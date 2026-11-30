@@ -3176,6 +3176,13 @@ impl ZirLowerer {
         }
         let enum_ty = self.get_place_type(&val_place);
         let success_v_idx = self.try_success_variant(enum_ty);
+        if success_v_idx == 0xffffffff as u32 {
+            self.report_prefix(span);
+            eprint("`?` needs a `Result` or an `Option`, found `");
+            eprint(self.mono.type_display(enum_ty));
+            eprint("`\n");
+            return self.no_place();
+        }
 
         let bool_ty = self.get_primitive_type(ILPrimitive.Bool);
         let cond_tmp = self.define_local(0 as *mut Symbol, bool_ty, LOCAL_KIND_TMP);

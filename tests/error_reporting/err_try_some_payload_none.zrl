@@ -1,0 +1,5 @@
+// expected compile fail
+// EXPECT: tests/error_reporting/err_try_some_payload_none.zrl:4:31: error: `?` needs a `Result` or an `Option`, found `O`
+enum O { Some(i32), None(i64) }
+fn outer(x: O) -> O { let _ = x? + 1; return x; }
+fn main() -> i32 { return 0; }

@@ -3250,6 +3250,7 @@ impl ZirLowerer {
             return;
         }
         if operand_ty == 0 as u32 && !self.expr_is_unit_value(expr_id) {
+            if self.had_error { return; }
             let espan = self.get_expr_span(expr_id);
             self.report_error(
                 "internal error: could not resolve the type of an operator operand",
@@ -3321,6 +3322,7 @@ impl ZirLowerer {
     pub fn check_operand_type_resolved(self: &mut ZirLowerer, ty: u32, expr_id: ExprId) -> bool {
         if ty != 0 as u32 { return true; }
         if self.expr_is_unit_value(expr_id) { return true; }
+        if self.had_error { return false; }
         let espan = self.get_expr_span(expr_id);
         self.report_error(
             "internal error: could not resolve the type of an operator operand",
