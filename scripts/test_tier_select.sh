@@ -35,11 +35,11 @@ else
 fi
 
 # Case 2: A doc-only change selects only the doc tier
-out=$(printf 'doc/tasks/active.tm.md\n' | "$SELECTOR")
-gates=$(printf 'doc/tasks/active.tm.md\n' | "$SELECTOR" --gates)
-scen=$(printf 'doc/tasks/active.tm.md\n' | "$SELECTOR" --scenarios)
-groups=$(printf 'doc/tasks/active.tm.md\n' | "$SELECTOR" --groups)
-flags=$(printf 'doc/tasks/active.tm.md\n' | "$SELECTOR" --flags)
+out=$(printf '.tasks/active.tm.md\n' | "$SELECTOR")
+gates=$(printf '.tasks/active.tm.md\n' | "$SELECTOR" --gates)
+scen=$(printf '.tasks/active.tm.md\n' | "$SELECTOR" --scenarios)
+groups=$(printf '.tasks/active.tm.md\n' | "$SELECTOR" --groups)
+flags=$(printf '.tasks/active.tm.md\n' | "$SELECTOR" --flags)
 expected_gates="comment-noise md-check safety-model"
 if [ "$gates" = "$expected_gates" ] && [ "$scen" = "md-links" ] && [ -z "$groups" ] && [ "$flags" = "doc" ]; then
     pass "doc-only change selects only doc tier (safety-model, comment-noise, md-check, md-links)"
@@ -194,9 +194,9 @@ else
 fi
 
 # Case 10: Union semantics combining doc and test file
-union_gates=$(printf 'doc/tasks/active.tm.md\ntests/functional/basic/untracked_probe_test.zrl\n' | "$SELECTOR" --gates)
-union_paths=$(printf 'doc/tasks/active.tm.md\ntests/functional/basic/untracked_probe_test.zrl\n' | "$SELECTOR" --paths)
-union_groups=$(printf 'doc/tasks/active.tm.md\ntests/functional/basic/untracked_probe_test.zrl\n' | "$SELECTOR" --groups)
+union_gates=$(printf '.tasks/active.tm.md\ntests/functional/basic/untracked_probe_test.zrl\n' | "$SELECTOR" --gates)
+union_paths=$(printf '.tasks/active.tm.md\ntests/functional/basic/untracked_probe_test.zrl\n' | "$SELECTOR" --paths)
+union_groups=$(printf '.tasks/active.tm.md\ntests/functional/basic/untracked_probe_test.zrl\n' | "$SELECTOR" --groups)
 if echo "$union_gates" | grep -qw "comment-noise" && echo "$union_gates" | grep -qw "stage0c-functional" && [ "$union_paths" = "$new_test" ] && [ -z "$union_groups" ]; then
     pass "union semantics combine checks across different tiers cleanly"
 else

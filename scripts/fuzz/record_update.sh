@@ -162,7 +162,7 @@ cp "$tmpr" "$RECORD"; rm -f "$tmpr"
 # Every other page that quotes the old headline.
 pages=""
 if [ -n "$old" ] && [ "$old" != "$ran" ]; then
-    for f in $(git -C "$REPO" ls-files '*.md' | grep -v '^doc/tasks/'); do
+    for f in $(git -C "$REPO" ls-files '*.md' | grep -v '^\.tasks/'); do
         [ -f "$REPO/$f" ] || continue
         [ "$REPO/$f" = "$RECORD" ] && continue
         if grep -q "$(fmt "$old")\|$old" "$REPO/$f" 2>/dev/null; then

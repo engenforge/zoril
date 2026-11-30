@@ -33,7 +33,7 @@
 # The page half is the second thing the review found. `doc/SAFETY.md` §7 requires every page quoting the
 # record's figure to move in the same commit as the record; nothing enforced it. So every tracked
 # Markdown file that says "compiled and ran" (the record's own phrase for its headline) must contain the
-# record's headline figure. `doc/tasks/` is exempt: those files are the history of the runs, not claims
+# record's headline figure. `.tasks/` is exempt: those files are the history of the runs, not claims
 # about this tree, and they quote figures from many dates on purpose.
 #
 # Usage: check_fuzz_fresh.sh [--strict] [--repo DIR] [--record FILE]   (prints [PASS]/[FAIL]/[SKIP] items)
@@ -114,7 +114,7 @@ with_commas() {
 
 # Every Markdown page except the record itself and the task records that quote runs by date.
 pages() {
-    tree_files "$REPO" | grep '\.md$' | grep -v '^doc/tasks/' | grep -v '^bench/fuzz/README\.md$'
+    tree_files "$REPO" | grep '\.md$' | grep -v '^\.tasks/' | grep -v '^bench/fuzz/README\.md$'
 }
 
 # ── the selftest: the three shapes this gate has to tell apart ────────────────────────────────────────

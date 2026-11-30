@@ -12,9 +12,9 @@
 # A table with a cell holding an odd number of backticks is reported too (and never rewritten): a literal
 # pipe in a code span splits the cell unless it is written `\|`, and the row loses what follows it.
 # A table inside a fenced code block is an example, not a table, and is left alone. The file
-# doc/tasks/completed.tm.md is skipped: completed tasks are history and keep their text unchanged. So is
+# .tasks/completed.tm.md is skipped: completed tasks are history and keep their text unchanged. So is
 # bench/safety_matrix/matrix.md, whose table is parsed by check_safety_model.sh and check_route_coverage.sh: it needs
-# those gates changed first (a task in doc/tasks/active.tm.md), not a rewrite.
+# those gates changed first (a task in .tasks/active.tm.md), not a rewrite.
 #
 # The outline, for a table with columns A | B | C and a row a | b | c:
 #   two columns:    - **a**: b
@@ -165,7 +165,7 @@ done
 cd "$(dirname "$0")/.." || exit 2
 if [ -z "$files" ]; then
     . scripts/lib/tree_files.sh
-    files=$(tree_files . | grep '\.md$' | grep -v -e '^doc/tasks/completed\.tm\.md$' -e '^bench/safety_matrix/matrix\.md$')
+    files=$(tree_files . | grep '\.md$' | grep -v -e '^\.tasks/completed\.tm\.md$' -e '^bench/safety_matrix/matrix\.md$')
 fi
 
 bad=0

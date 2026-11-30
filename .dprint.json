@@ -9,7 +9,7 @@
   "excludes": [
     "build/**",
     "doc/archive/**",
-    "doc/tasks/**",
+    ".tasks/**",
     "stage0-C/doc/**",
     "**/node_modules/**"
   ],

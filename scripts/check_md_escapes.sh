@@ -47,7 +47,7 @@ files="$*"
 if [ -z "$files" ]; then
     . scripts/lib/tree_files.sh
     files=$(tree_files . | grep '\.md$')
-    files=$(printf '%s\n' "$files" | grep -v -e '^doc/tasks/' -e '^doc/archive/' -e '^stage0-C/' -e '^stage1/' -e '^bootstrap/')
+    files=$(printf '%s\n' "$files" | grep -v -e '^\.tasks/' -e '^doc/archive/' -e '^stage0-C/' -e '^stage1/' -e '^bootstrap/')
 fi
 
 bad=0

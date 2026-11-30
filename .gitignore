@@ -35,6 +35,6 @@ vgcore.*
 
 # Task files: the orphan `tasks` branch, mounted here as a worktree (AGENTS.md, Working on tasks).
 # No trailing slash, so a symlink to another checkout's mount is ignored too.
-/doc/tasks
+/.tasks
 # Benchmark and density records: the orphan `records` branch, mounted here as a worktree
 /bench/records

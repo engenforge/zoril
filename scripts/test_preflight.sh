@@ -649,7 +649,7 @@ fi
 # it sees the one changed document and not what else the checkout holds. A git older than 2.31
 # does not read GIT_CONFIG_COUNT, and the case then fails beside an untracked file that is not
 # documentation.
-if doc_base=$(scratch_base doc/tasks/active.tm.md 2>"$tmp/scratch_base.err") && [ -n "$doc_base" ]; then
+if doc_base=$(scratch_base .tasks/active.tm.md 2>"$tmp/scratch_base.err") && [ -n "$doc_base" ]; then
     rc=0
     printf '*\n' > "$tmp/exclude_all"
     out=$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.excludesFile GIT_CONFIG_VALUE_0="$tmp/exclude_all" \

@@ -1,2 +1,2 @@
-tasks_dir: doc/tasks
+tasks_dir: .tasks
 archive_max_bytes: 300000
