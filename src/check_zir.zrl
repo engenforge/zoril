@@ -526,8 +526,15 @@ impl ZirVerifier {
             if tag == PROJ_DEREF {
                 if curr_ty != 0 as u32 {
                     let p_ty = self.get_type_decl(curr_ty);
+                    let dtag = p_ty.def.get_tag();
+                    let next_is_agg_proj = (i + 1 as usize) < (*pl).projections.len
+                        && ((*pl).projections[i + 1 as usize].get_tag() == PROJ_INDEX
+                            || (*pl).projections[i + 1 as usize].get_tag() == PROJ_FIELD
+                            || (*pl).projections[i + 1 as usize].get_tag() == PROJ_TUPLEINDEX);
                     saw_deref = true;
-                    last_was_readonly = is_shared_pointer_tag(p_ty.def.get_tag());
+                    if !next_is_agg_proj || (dtag != ILTYPE_BOXED && dtag != ILTYPE_BOXEDMUT) {
+                        last_was_readonly = is_shared_pointer_tag(dtag);
+                    }
                     self.readonly_is_slice = false;
                 }
                 curr_ty = self.get_ptr_inner_type(curr_ty);
@@ -543,7 +550,9 @@ impl ZirVerifier {
                         || layer_tag == ILTYPE_BOXED
                         || layer_tag == ILTYPE_BOXEDMUT {
                         saw_deref = true;
-                        last_was_readonly = is_shared_pointer_tag(layer_tag);
+                        if layer_tag != ILTYPE_BOXED && layer_tag != ILTYPE_BOXEDMUT {
+                            last_was_readonly = is_shared_pointer_tag(layer_tag);
+                        }
                         self.readonly_is_slice = false;
                         curr_ty = self.get_ptr_inner_type(curr_ty);
                         if curr_ty == 0 as u32 { break; }

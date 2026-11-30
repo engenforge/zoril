@@ -2402,7 +2402,16 @@ impl ZirLowerer {
                 );
             } else if recv_by_ref
                 && self.is_ref_type(expected_recv_ty)
-                && self.is_ref_type(self.get_place_type(&current_place)) {
+                && (self.is_ref_type(self.get_place_type(&current_place))
+                    || self.is_box_type(self.get_place_type(&current_place))) {
+                if self.is_box_type(self.get_place_type(&current_place))
+                    && is_mut_pointer_tag(self.get_type_tag(expected_recv_ty))
+                    && peeled_deref
+                    && il_type::is_shared_pointer_tag(
+                        self.get_type_tag(self.get_place_type(&peeled_place))
+                    ) {
+                    self.report_error("cannot mutably borrow through immutable reference", span);
+                }
                 // The receiver is already `&T`/`&mut T` (`v.get(0)` on `v: &mut Vec`): the call
                 // must hold `*v` borrowed, or a later `v.free()` does not conflict with the view
                 // (task 2i).
@@ -3083,31 +3092,48 @@ impl ZirLowerer {
         if base_is_raw && self.unsafe_depth == 0 as u32 {
             self.report_error("indexing raw pointer requires unsafe block", span);
         }
-        // A reference is not a raw pointer: it indexes what it refers to. Indexing it
-        // as a pointer stepped past the referenced value in safe code.
-        let base_ty = self.get_place_type(&base_place);
-        let base_tag = if base_ty != 0 as u32 {
-            self.get_type_decl(base_ty).def.get_tag()
-        } else {
-            0xffffffff as u32
-        };
-        let pointee = if is_any_pointer_tag(base_tag) {
-            self.get_ptr_inner_type(base_ty)
-        } else {
-            0 as u32
-        };
-        if !base_is_raw && pointee != 0 as u32 {
-            let pointee_tag = self.get_type_decl(pointee).def.get_tag();
-            if self.is_vec_type(pointee) {
-                base_place = self.append_projection(&base_place, Projection.Deref);
-            } else if pointee_tag != ILTYPE_ARRAY && pointee_tag != ILTYPE_SLICE {
-                self.report_prefix(span);
-                eprint("cannot index `");
-                eprint(self.mono.type_display(base_ty));
-                eprint(
-                    "`: only arrays, slices, `Vec`s and raw pointers (in `unsafe`) can be indexed\n"
-                );
-                self.had_error = true;
+        // A reference or `Box` is not a raw pointer: it indexes what it refers to, peeling
+        // through every reference and `Box` layer to the underlying array, slice, or `Vec`.
+        if !base_is_raw {
+            let orig_ty = self.get_place_type(&base_place);
+            let mut curr_ty = orig_ty;
+            let mut depth = 0 as usize;
+            while curr_ty != 0 as u32 && depth < 16 as usize {
+                let curr_tag = self.get_type_decl(curr_ty).def.get_tag();
+                if curr_tag == ILTYPE_ARRAY
+                    || curr_tag == ILTYPE_SLICE
+                    || self.is_vec_type(curr_ty) {
+                    break;
+                }
+                if !self.is_ref_type(curr_ty) && !self.is_box_type(curr_ty) {
+                    break;
+                }
+                let inner = self.get_ptr_inner_type(curr_ty);
+                if inner == 0 as u32 || inner == curr_ty { break; }
+                if self.is_ref_type(curr_ty) {
+                    let inner_tag = self.get_type_decl(inner).def.get_tag();
+                    if inner_tag == ILTYPE_ARRAY || inner_tag == ILTYPE_SLICE {
+                        curr_ty = inner;
+                        break;
+                    }
+                }
+                base_place = self.append_deref(&base_place);
+                curr_ty = inner;
+                depth = depth + 1 as usize;
+            }
+            if orig_ty != 0 as u32 && curr_ty != 0 as u32 {
+                let curr_tag = self.get_type_decl(curr_ty).def.get_tag();
+                if curr_tag != ILTYPE_ARRAY
+                    && curr_tag != ILTYPE_SLICE
+                    && !self.is_vec_type(curr_ty) {
+                    self.report_prefix(span);
+                    eprint("cannot index `");
+                    eprint(self.mono.type_display(orig_ty));
+                    eprint(
+                        "`: only arrays, slices, `Vec`s and raw pointers (in `unsafe`) can be indexed\n"
+                    );
+                    self.had_error = true;
+                }
             }
         }
         let idx_place = self.lower_expr(idx_expr.index, 0 as u32);

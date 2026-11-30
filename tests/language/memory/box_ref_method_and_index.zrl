@@ -1,0 +1,64 @@
+// expected exit 0
+// Read and write method calls and indexing through `&Box<T>` and `&mut Box<T>`.
+struct Point {
+    x: i64,
+    y: i64,
+}
+
+impl Point {
+    fn sum(self: &Point) -> i64 {
+        return self.x + self.y;
+    }
+
+    fn bump(self: &mut Point, dx: i64) {
+        self.x = self.x + dx;
+    }
+}
+
+fn read_method(p: &Box<Point>) -> i64 {
+    return p.sum();
+}
+
+fn write_method(p: &mut Box<Point>, dx: i64) {
+    p.bump(dx);
+}
+
+fn read_nested_method(p: &Box<Box<Point>>) -> i64 {
+    return p.sum();
+}
+
+fn read_index(p: &Box<[i64; 4]>, idx: usize) -> i64 {
+    return p[idx];
+}
+
+fn write_index(p: &mut Box<[i64; 4]>, idx: usize, val: i64) {
+    p[idx] = val;
+}
+
+fn read_nested_index(p: &Box<Box<[i64; 4]>>, idx: usize) -> i64 {
+    return p[idx];
+}
+
+fn main() -> i32 {
+    let pt = Point { x: 10, y: 20 };
+    let mut b = box pt;
+    if read_method(&b) != 30 { return 1; }
+    write_method(&mut b, 5);
+    if read_method(&b) != 35 { return 2; }
+
+    let pt2 = Point { x: 3, y: 4 };
+    let b2 = box pt2;
+    let bb = box b2;
+    if read_nested_method(&bb) != 7 { return 3; }
+
+    let mut arr = box [1 as i64, 2 as i64, 3 as i64, 4 as i64];
+    if read_index(&arr, 2 as usize) != 3 { return 4; }
+    write_index(&mut arr, 2 as usize, 99 as i64);
+    if read_index(&arr, 2 as usize) != 99 { return 5; }
+
+    let arr2 = box [11 as i64, 22 as i64, 33 as i64, 44 as i64];
+    let barr = box arr2;
+    if read_nested_index(&barr, 1 as usize) != 22 { return 6; }
+
+    return 0;
+}

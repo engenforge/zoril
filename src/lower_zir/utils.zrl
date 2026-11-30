@@ -829,6 +829,12 @@ impl ZirLowerer {
         return is_reference_tag(tag);
     }
 
+    pub fn is_box_type(self: &mut ZirLowerer, ty: u32) -> bool {
+        if ty == 0 as u32 { return false; }
+        let tag = self.get_type_tag(ty);
+        return tag == ILTYPE_BOXED || tag == ILTYPE_BOXEDMUT;
+    }
+
     pub fn place_is_raw_ptr(self: &mut ZirLowerer, pl: &Place) -> bool {
         if pl.base == 0 as u32 { return false; }
         if pl.base as usize > self.locals.len() { return false; }
