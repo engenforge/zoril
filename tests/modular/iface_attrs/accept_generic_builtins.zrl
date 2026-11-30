@@ -1,0 +1,14 @@
+// expected exit 0
+import "lib_builtins.zrl";
+
+fn main() -> i32 {
+    let p = unsafe { lib_builtins::from_int::<i32>(64 as u64) };
+    if (p as u64) != 64 as u64 { return 1; }
+    let q = unsafe { lib_builtins::cast_ptr::<i32, u8>(p) };
+    if (q as u64) != 64 as u64 { return 2; }
+    let v = lib_builtins::cast_int::<i32>(42 as i64);
+    if v != 42 { return 3; }
+    let r = unsafe { lib_builtins::stack_roundtrip::<i32>(7) };
+    if r != 7 { return 4; }
+    return 0;
+}

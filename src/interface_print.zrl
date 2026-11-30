@@ -791,7 +791,7 @@ impl InterfacePrinter {
             Expr.Intrinsic(intr) => {
                 self.write("@");
                 self.write_ident(intr.name);
-                self.emit_type_args(intr.type_args);
+                self.emit_type_args_with_prefix(intr.type_args, "<");
                 self.write("(");
                 self.emit_expr_list(intr.args, indent);
                 self.write(")");
@@ -984,8 +984,12 @@ impl InterfacePrinter {
 
     // `::<A, B>`, or nothing for no type arguments.
     fn emit_type_args(self: &InterfacePrinter, types: [TypeId]) {
+        self.emit_type_args_with_prefix(types, "::<");
+    }
+
+    fn emit_type_args_with_prefix(self: &InterfacePrinter, types: [TypeId], prefix: [u8]) {
         if types.len == 0 as usize { return; }
-        self.write("::<");
+        self.write(prefix);
         for k in 0 as usize..types.len {
             if k > 0 as usize { self.write(", "); }
             self.emit_type(types[k]);

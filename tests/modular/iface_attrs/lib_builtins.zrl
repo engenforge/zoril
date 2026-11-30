@@ -1,0 +1,17 @@
+pub unsafe fn from_int<T>(n: u64) -> *mut T {
+    return @ptr_from_int<*mut T>(n);
+}
+
+pub unsafe fn cast_ptr<T, U>(p: *mut T) -> *mut U {
+    return @ptr_cast<*mut U>(p);
+}
+
+pub fn cast_int<T>(x: i64) -> T {
+    return @int_cast<T>(x);
+}
+
+pub unsafe fn stack_roundtrip<T>(v: T) -> T {
+    let buf = @alloca<T>(1);
+    *buf = v;
+    return *buf;
+}
