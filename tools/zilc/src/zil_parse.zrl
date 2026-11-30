@@ -483,7 +483,7 @@ impl ZilParser {
             return self.intern_type(ILType.Array(ILArray { element: elem, size: size }));
         }
         if self.match_lit("fn") {
-            self.match_lit("(");
+            self.expect_lit("(");
             let mut params = unsafe {
                 Vec::<u32>.with_capacity_in_raw(self.module.arena, 8 as usize)
             };
@@ -497,7 +497,7 @@ impl ZilParser {
                 params.push(p);
                 if !self.match_lit(",") { break; }
             }
-            self.match_lit(")");
+            self.expect_lit(")");
             self.match_lit("->");
             let ret = self.parse_type();
             return self.intern_type(
@@ -535,7 +535,7 @@ impl ZilParser {
                 elems.push(e);
                 if !self.match_lit(",") { break; }
             }
-            self.match_lit(")");
+            self.expect_lit(")");
             return self.intern_type(ILType.Tuple(elems.as_slice()));
         }
 
@@ -1110,7 +1110,7 @@ impl ZilParser {
         let id = self.parse_type_id();
         self.match_lit(":");
         if self.match_lit("struct") {
-            self.match_lit("{");
+            self.expect_lit("{");
             let mut fields = unsafe {
                 Vec::<ILField>.with_capacity_in_raw(self.module.arena, 8 as usize)
             };
@@ -1126,7 +1126,7 @@ impl ZilParser {
                     break;
                 }
             }
-            self.match_lit("}");
+            self.expect_lit("}");
             let def = ILTypeDef.Struct(ILStruct {
                 fields: fields.as_slice(),
                 is_copy_opt_out: false,
@@ -1134,7 +1134,7 @@ impl ZilParser {
             self.get_or_create_typedef(id);
             il_module_set_typedef(self.module, id, def);
         } else if self.match_lit("sum") {
-            self.match_lit("{");
+            self.expect_lit("{");
             let mut variants = unsafe {
                 Vec::<ILVariant>.with_capacity_in_raw(self.module.arena, 8 as usize)
             };
@@ -1162,7 +1162,7 @@ impl ZilParser {
                     break;
                 }
             }
-            self.match_lit("}");
+            self.expect_lit("}");
             let def = ILTypeDef.Enum(ILEnum {
                 variants: variants.as_slice(),
                 is_copy_opt_out: false,
@@ -1192,11 +1192,14 @@ impl ZilParser {
         let is_extern = self.match_lit("extern");
         self.match_lit("global");
         self.skip_trivia();
-        if self.peek() == 'g' as u8 {
-            self.advance();
+        if !self.match_lit("g") {
+            self.parse_error("expected global id 'gN'");
+        }
+        if self.peek() < '0' as u8 || self.peek() > '9' as u8 {
+            self.parse_error("expected global id number after 'g'");
         }
         let id = self.parse_uint() as u32;
-        self.match_lit(":");
+        self.expect_lit(":");
         let ty = self.parse_type();
 
         self.skip_trivia();
@@ -1215,8 +1218,8 @@ impl ZilParser {
             }
             return;
         }
-        self.match_lit("=");
-        self.match_lit("{");
+        self.expect_lit("=");
+        self.expect_lit("{");
         let mut data = unsafe { Vec::<u8>.with_capacity_in_raw(self.module.arena, 128 as usize) };
         while self.peek() != '}' as u8 && self.peek() != 0 as u8 {
             let b = self.parse_uint() as u8;
@@ -1225,7 +1228,7 @@ impl ZilParser {
                 break;
             }
         }
-        self.match_lit("}");
+        self.expect_lit("}");
 
         // The entry lives in the module's function/global table, in arena storage that
         // outlives this parse; nothing else holds it while it is filled in.
@@ -1278,12 +1281,17 @@ impl ZilParser {
         }
         let is_extern = self.match_lit("extern");
         let is_export = !is_extern && self.match_lit("export");
-        self.match_lit("f");
+        if !self.match_lit("f") {
+            self.parse_error("expected function id 'fN'");
+        }
+        if self.peek() < '0' as u8 || self.peek() > '9' as u8 {
+            self.parse_error("expected function id number after 'f'");
+        }
         let id = self.parse_uint() as u32;
         // SAFETY: Progress fd 3 is inherited by convention when invoked by zbuild;
         // write failure or invalid fd is silently ignored.
         let _ = write(unsafe { Fd.from_unix_raw(3) }, "\n");
-        self.match_lit(":");
+        self.expect_lit(":");
         let ret_ty = self.parse_type();
 
         self.skip_trivia();
@@ -1297,7 +1305,7 @@ impl ZilParser {
         };
         let mut is_variadic = false;
 
-        self.match_lit("(");
+        self.expect_lit("(");
         let mut ssa_counter = 1 as u32;
         let needs_env = self.needs_env_ptr(name);
 
@@ -1388,7 +1396,7 @@ impl ZilParser {
             });
         }
 
-        self.match_lit(")");
+        self.expect_lit(")");
         self.max_ssa = ssa_counter - 1 as u32;
 
         let func_doc = self.pending_block;
@@ -1461,7 +1469,7 @@ impl ZilParser {
 
         if is_extern {
             if self.match_lit("{") {
-                self.match_lit("}");
+                self.expect_lit("}");
             }
             self.current_func = 0 as *mut ILFunction;
             return;
@@ -1473,7 +1481,7 @@ impl ZilParser {
         let mut ssa_counter = self.max_ssa + 1 as u32;
         let mut blocks = unsafe { Vec::<u32>.with_capacity_in_raw(self.module.arena, 16 as usize) };
 
-        self.match_lit("{");
+        self.expect_lit("{");
         let mut current_block_id = NO_BLOCK;
         while true {
             self.skip_trivia();
@@ -1492,7 +1500,7 @@ impl ZilParser {
                 self.advance();
             }
         }
-        self.match_lit("}");
+        self.expect_lit("}");
 
         // The body's calls may have grown module.functions: p_func can be stale.
         let p_func = &mut self.module.functions[id as usize];
@@ -1766,9 +1774,9 @@ impl ZilParser {
                     is_extern = true;
                 }
             }
-            self.match_lit("(");
+            self.expect_lit("(");
             let mut args = self.parse_ssa_list();
-            self.match_lit(")");
+            self.expect_lit(")");
 
             if self.needs_env_ptr(name_id) {
                 let mut caller_env = 0xffffffff as u32;
@@ -1825,9 +1833,9 @@ impl ZilParser {
             );
         } else if op_str == "call_ptr" {
             let func_ptr = self.parse_ssa_id_with_name(self.current_func);
-            self.match_lit("(");
+            self.expect_lit("(");
             let args = self.parse_ssa_list();
-            self.match_lit(")");
+            self.expect_lit(")");
             instr_opt = Option.Some(
                 ILInstr.CallPtr(CallPtrInstr { args: args, func_ptr: func_ptr })
             );
@@ -2145,6 +2153,28 @@ impl ZilParser {
         }
         if digits == 0 as usize { return false; }
         return p >= self.source.len || !Self.is_word_char(self.source[p]);
+    }
+
+    fn parse_error(self: &ZilParser, msg: [u8]) {
+        eprint("zilc: line ");
+        let mut err = stderr();
+        let _ = write_u64(&mut err, self.line as u64);
+        eprint(": ");
+        eprint(msg);
+        eprint("\n");
+        exit(1);
+    }
+
+    fn expect_lit(self: &mut ZilParser, lit: [u8]) {
+        if !self.match_lit(lit) {
+            eprint("zilc: line ");
+            let mut err = stderr();
+            let _ = write_u64(&mut err, self.line as u64);
+            eprint(": expected '");
+            eprint(lit);
+            eprint("'\n");
+            exit(1);
+        }
     }
 
     fn unexpected_top_level_error(self: &ZilParser, start: u64) {
