@@ -1,0 +1,31 @@
+// expected exit 0
+// Regression test for `?` on `&Result<i32, i64>` in a function returning `&Result<i32, i64>`.
+enum Result<T, E> {
+    Ok(T),
+    Err(E),
+}
+
+fn g(r: &Result<i32, i64>) -> &Result<i32, i64> {
+    let _ = r?;
+    return r;
+}
+
+fn main() -> i32 {
+    let ok_val: Result<i32, i64> = Result.Ok(42);
+    let r_ok = g(&ok_val);
+    let got_ok = match *r_ok {
+        Result.Ok(v) => v,
+        Result.Err(_) => -1,
+    };
+    if got_ok != 42 { return 1; }
+
+    let err_val: Result<i32, i64> = Result.Err(7 as i64);
+    let r_err = g(&err_val);
+    let got_err = match *r_err {
+        Result.Ok(_) => -1 as i64,
+        Result.Err(e) => e,
+    };
+    if got_err != 7 as i64 { return 2; }
+
+    return 0;
+}

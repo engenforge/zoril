@@ -1,0 +1,13 @@
+// expected compile fail
+// EXPECT: cannot move out of borrow
+enum Result<T, E> {
+    Ok(T),
+    Err(E),
+}
+
+fn g(r: &Result<i32, Box<i64>>) -> &Result<i32, Box<i64>> {
+    let _ = r?;
+    return r;
+}
+
+fn main() -> i32 { return 0; }
