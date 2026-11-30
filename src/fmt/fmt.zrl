@@ -23,7 +23,7 @@ import "diag.zrl";
 use ast::{AST, Span};
 use file::read_file_raw;
 use base::{LoadState, Parser};
-use diag::diag_start;
+use diag::{diag_start, validate_source_bytes};
 use intern::InternTable;
 use io::{close, eprint, print, read, stderr, write_all};
 use os_linux::open;
@@ -105,6 +105,7 @@ pub fn format_source(
     arena: *mut ArenaHeader
 ) -> Option<[u8]> {
     if source.len == 0 as usize { return Option.Some(""); }
+    if !validate_source_bytes(path, source) { return Option.None; }
     let trivia = scan(source, table, arena);
     if !trivia.ok {
         return fmt_error(path, source, 0 as u32, "the file has a token the lexer rejects");

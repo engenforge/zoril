@@ -21,7 +21,7 @@ use file::read_file_raw;
 use il_cfg::{canonical_module_stem, extract_module_name};
 use base::{FileModule, Parser};
 use bytevec::ByteVec;
-use diag::{diag_start, mark_first_decl, validate_source_bytes};
+use diag::{SAW_FIRST_DECL, diag_start, mark_first_decl, validate_source_bytes};
 use io::{close, eprint, read};
 use os_linux::open;
 use lexer::Lexer;
@@ -393,7 +393,10 @@ impl Parser {
             zri_declares_stdlib(source)
         );
         unsafe {
+            let prev_saw_decl = SAW_FIRST_DECL;
+            SAW_FIRST_DECL = false;
             (*sub_parser).parse_module();
+            SAW_FIRST_DECL = prev_saw_decl;
             if (*sub_parser).had_error { self.had_error = true; }
         }
         let _ = st.active.pop();
