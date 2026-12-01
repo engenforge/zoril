@@ -1,0 +1,8 @@
+// name: Calling a raw pointer to a Zoril fn value outside unsafe segfaults on null
+// expected: known_gap
+// gap: emit_pointer_call_to (src/lower_zir/expr.zrl:2733) checks unsafe_depth only for c_abi function pointers, not for non-c_abi *fn(...) / *mut fn(...) raw pointers
+// observed: runtime_fault
+fn main() -> i32 {
+    let p: *fn() -> i32 = 0 as *fn() -> i32;
+    return p();
+}
