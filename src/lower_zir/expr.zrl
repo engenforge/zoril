@@ -2738,13 +2738,19 @@ impl ZirLowerer {
                 let inner = self.get_ptr_inner_type(fn_ptr_ty);
                 if inner != 0 as u32 && self.get_type_decl(inner).def.get_tag() == ILTYPE_FN {
                     fn_ty = inner;
-                    // A C function pointer is code the checker never saw: calling one is unchecked.
-                    if self.get_type_decl(inner).def.get_Fn().c_abi
-                        && self.unsafe_depth == 0 as u32 {
-                        self.report_error(
-                            "call through a C function pointer requires unsafe block",
-                            span
-                        );
+                    if self.unsafe_depth == 0 as u32 {
+                        // A C function pointer is code the checker never saw: calling one is unchecked.
+                        if self.get_type_decl(inner).def.get_Fn().c_abi {
+                            self.report_error(
+                                "call through a C function pointer requires unsafe block",
+                                span
+                            );
+                        } else if is_raw_pointer_tag(tag) {
+                            self.report_error(
+                                "call through a raw function pointer requires unsafe block",
+                                span
+                            );
+                        }
                     }
                 }
             }

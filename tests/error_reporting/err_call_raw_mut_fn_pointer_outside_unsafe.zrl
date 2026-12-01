@@ -1,0 +1,6 @@
+// expected compile fail
+// EXPECT: call through a raw function pointer requires unsafe block
+fn main() -> i32 {
+    let p: *mut fn() -> i32 = 0 as *mut fn() -> i32;
+    return p();
+}

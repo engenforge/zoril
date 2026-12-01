@@ -1,0 +1,20 @@
+// expected exit 0
+// Calling a raw *fn() / *mut fn() pointer inside unsafe and calling a &fn() in safe code.
+fn answer() -> i32 {
+    return 42;
+}
+
+fn call_ref(f: &fn() -> i32) -> i32 {
+    return f();
+}
+
+fn main() -> i32 {
+    let f: fn() -> i32 = answer;
+    if call_ref(&f) != 42 { return 1; }
+    let p: *fn() -> i32 = (&f) as *fn() -> i32;
+    if unsafe { p() } != 42 { return 2; }
+    let mut f2: fn() -> i32 = answer;
+    let pm: *mut fn() -> i32 = (&mut f2) as *mut fn() -> i32;
+    if unsafe { pm() } != 42 { return 3; }
+    return 0;
+}

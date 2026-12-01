@@ -152,8 +152,6 @@ Several design points are worth stating directly:
 
 Every probe in `bench/safety_matrix/probes/` whose expectation is `known_gap` is listed here, and nothing else is; `scripts/check_safety_model.sh` enforces both directions. The safety matrix reports each as a skip while the compiler still accepts it and fails once it does not, so closing a gap means flipping its probe's expectation, removing its entry, and unmarking its row.
 
-- `bench/safety_matrix/probes/gap_114_call_raw_fn_pointer_outside_unsafe.zrl` — calling a raw pointer to a Zoril function value (`*fn(...)` or `*mut fn(...)`) outside `unsafe` is accepted by `emit_pointer_call_to` (`src/lower_zir/expr.zrl:2733`), which checks `unsafe_depth` only when `c_abi` is true; calling `0 as *fn() -> i32` segfaults (exit 139) in safe code.
-
 ---
 
 ## 3. Trusted-Base Census and Marker Density
