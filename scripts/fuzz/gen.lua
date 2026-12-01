@@ -99,6 +99,9 @@ local function feature_list()
         -- container-of-views, extend_from_slice/Clone, and by-value aggregate route builders
         "vec-extend-and-clone-views", "owned-container-moved-views",
         "by-value-aggregate-and-local-struct-ref",
+        -- post-v0.2.0 provenance/summary builders and gap_64
+        "owner-beside-views", "field-overwrite-ends-borrow", "clears-before-release",
+        "field-path-release", "scalar-declared-stores", "closure-global-store",
     }
     table.sort(fs)
     return fs
@@ -1500,6 +1503,301 @@ STMT.capability_mismatch = function(fam, pos, free)
     return { k = "CapMismatch", n = n, fam = fam, pos = pos, free = free }
 end
 
+STMT.owner_beside_views = function()
+    P.needs_arena = true
+    P.needs_owner_beside_views = true
+    local escape = chance(boundary_pct)
+    local a, d, p, x, w = fresh("oba"), fresh("obd"), fresh("obp"), fresh("obx"), fresh("obw")
+    tag("owner-beside-views")
+    if escape then
+        if chance(50) then
+            return { k = "Raw", no_rustc = true, z = {
+                "{",
+                "    let " .. a .. " = Arena.new(4096).unwrap();",
+                "    let " .. d .. " = obv_fill(&" .. a .. ", 5 as u8);",
+                "    let mut " .. p .. " = ObvPlayer { cur: ObvLoaded { arena: " .. a .. ", data: " .. d .. " } };",
+                "    let " .. x .. " = " .. p .. ".cur.data;",
+                "    obv_repl(&mut " .. p .. ");",
+                "    if " .. x .. "[0] != 5 as u8 { return 92; }",
+                "}",
+            }, r = { "{}" } }
+        else
+            return { k = "Raw", no_rustc = true, z = {
+                "{",
+                "    let " .. a .. " = Arena.new(4096).unwrap();",
+                "    let " .. d .. " = obv_fill(&" .. a .. ", 5 as u8);",
+                "    let mut " .. p .. " = ObvPlayer { cur: ObvLoaded { arena: " .. a .. ", data: " .. d .. " } };",
+                "    " .. p .. ".cur.arena.reset();",
+                "    if " .. p .. ".cur.data[0] != 5 as u8 { return 92; }",
+                "}",
+            }, r = { "{}" } }
+        end
+    end
+    local variant = rnd(3)
+    if variant == 1 then
+        return { k = "Raw", no_rustc = true, z = {
+            "{",
+            "    let " .. a .. " = Arena.new(4096).unwrap();",
+            "    let " .. d .. " = obv_fill(&" .. a .. ", 5 as u8);",
+            "    let mut " .. p .. " = ObvPlayer { cur: ObvLoaded { arena: " .. a .. ", data: " .. d .. " } };",
+            "    obv_bump(&mut " .. p .. ");",
+            "    if " .. p .. ".cur.data[0] != 5 as u8 { return 92; }",
+            "}",
+        }, r = { "{}" } }
+    elseif variant == 2 then
+        return { k = "Raw", no_rustc = true, z = {
+            "{",
+            "    let mut " .. p .. " = ObvPlayer { cur: obv_load(7 as u8) };",
+            "    " .. p .. ".cur = obv_load(8 as u8);",
+            "    if " .. p .. ".cur.data[0] != 8 as u8 { return 92; }",
+            "}",
+        }, r = { "{}" } }
+    else
+        return { k = "Raw", no_rustc = true, z = {
+            "{",
+            "    let " .. w .. " = obv_vec_load(7);",
+            "    if " .. w .. ".s[0] != 7 { return 92; }",
+            "}",
+        }, r = { "{}" } }
+    end
+end
+
+STMT.field_overwrite_ends_borrow = function()
+    P.needs_arena = true
+    P.needs_field_overwrite = true
+    local escape = chance(boundary_pct)
+    local rec, data, p, e, t = fresh("fwr"), fresh("fwd"), fresh("fwp"), fresh("fwe"), fresh("fwt")
+    tag("field-overwrite-ends-borrow")
+    if escape then
+        local neg = rnd(3)
+        if neg == 1 then
+            return { k = "Raw", no_rustc = true, z = {
+                "{",
+                "    let " .. rec .. " = Arena.new(4096).unwrap();",
+                "    let mut " .. data .. " = Arena.new(4096).unwrap();",
+                "    let mut " .. p .. " = FowPlayer { names: fow_fill(&" .. rec .. ", 1 as u8), data: \"\" };",
+                "    " .. p .. ".data = fow_fill(&" .. data .. ", 2 as u8);",
+                "    if x > 0 { " .. p .. ".data = \"\"; }",
+                "    " .. data .. ".reset();",
+                "    if " .. p .. ".names[0] != 1 as u8 { return 92; }",
+                "}",
+            }, r = { "{}" } }
+        elseif neg == 2 then
+            return { k = "Raw", no_rustc = true, z = {
+                "{",
+                "    let " .. rec .. " = Arena.new(4096).unwrap();",
+                "    let mut " .. data .. " = Arena.new(4096).unwrap();",
+                "    let mut " .. p .. " = FowPlayer { names: fow_fill(&" .. rec .. ", 1 as u8), data: \"\" };",
+                "    " .. p .. ".data = fow_fill(&" .. data .. ", 2 as u8);",
+                "    " .. p .. ".names = " .. p .. ".data;",
+                "    " .. p .. ".data = \"\";",
+                "    " .. data .. ".reset();",
+                "    if " .. p .. ".names[0] != 2 as u8 { return 92; }",
+                "}",
+            }, r = { "{}" } }
+        else
+            return { k = "Raw", no_rustc = true, z = {
+                "{",
+                "    let " .. rec .. " = Arena.new(4096).unwrap();",
+                "    let mut " .. data .. " = Arena.new(4096).unwrap();",
+                "    let mut " .. p .. " = FowPlayer { names: fow_fill(&" .. rec .. ", 1 as u8), data: \"\" };",
+                "    " .. p .. ".data = fow_fill(&" .. data .. ", 2 as u8);",
+                "    fow_clear_data(&mut " .. p .. ");",
+                "    " .. data .. ".reset();",
+                "    if " .. p .. ".names[0] != 1 as u8 { return 92; }",
+                "}",
+            }, r = { "{}" } }
+        end
+    end
+    local variant = rnd(3)
+    if variant == 1 then
+        return { k = "Raw", no_rustc = true, z = {
+            "{",
+            "    let " .. rec .. " = Arena.new(4096).unwrap();",
+            "    let mut " .. data .. " = Arena.new(4096).unwrap();",
+            "    let mut " .. p .. " = FowPlayer { names: fow_fill(&" .. rec .. ", 1 as u8), data: \"\" };",
+            "    " .. p .. ".data = fow_fill(&" .. data .. ", 2 as u8);",
+            "    " .. p .. ".data = \"\";",
+            "    " .. data .. ".reset();",
+            "    " .. p .. ".data = fow_fill(&" .. data .. ", 3 as u8);",
+            "    if " .. p .. ".names[0] != 1 as u8 || " .. p .. ".data[0] != 3 as u8 { return 92; }",
+            "}",
+        }, r = { "{}" } }
+    elseif variant == 2 then
+        return { k = "Raw", no_rustc = true, z = {
+            "{",
+            "    let mut " .. data .. " = Arena.new(4096).unwrap();",
+            "    let mut " .. e .. " = FowEnum.View(fow_fill(&" .. data .. ", 2 as u8));",
+            "    " .. e .. " = FowEnum.Empty;",
+            "    " .. data .. ".reset();",
+            "    " .. e .. " = FowEnum.View(fow_fill(&" .. data .. ", 3 as u8));",
+            "    match " .. e .. " { FowEnum.View(s) => { if s[0] != 3 as u8 { return 92; } }, FowEnum.Empty => { return 92; } }",
+            "}",
+        }, r = { "{}" } }
+    else
+        return { k = "Raw", no_rustc = true, z = {
+            "{",
+            "    let " .. rec .. " = Arena.new(4096).unwrap();",
+            "    let mut " .. data .. " = Arena.new(4096).unwrap();",
+            "    let mut " .. t .. " = (fow_fill(&" .. rec .. ", 1 as u8), fow_fill(&" .. data .. ", 2 as u8));",
+            "    " .. t .. ".1 = \"\";",
+            "    " .. data .. ".reset();",
+            "    " .. t .. ".1 = fow_fill(&" .. data .. ", 3 as u8);",
+            "    if " .. t .. ".0[0] != 1 as u8 || " .. t .. ".1[0] != 3 as u8 { return 92; }",
+            "}",
+        }, r = { "{}" } }
+    end
+end
+
+STMT.clears_before_release = function()
+    P.needs_arena = true
+    P.needs_clears_release = true
+    local escape = chance(boundary_pct)
+    local a, p = fresh("cla"), fresh("clp")
+    tag("clears-before-release")
+    if escape then
+        local neg = rnd(3)
+        if neg == 1 then
+            return { k = "Raw", no_rustc = true, z = {
+                "{",
+                "    let mut " .. a .. " = Arena.new(4096).unwrap();",
+                "    let mut " .. p .. " = ClrPlayer { data: \"\" };",
+                "    clr_bad_after(&mut " .. p .. ", &mut " .. a .. ", 7 as u8);",
+                "    clr_bad_after(&mut " .. p .. ", &mut " .. a .. ", 9 as u8);",
+                "    if " .. p .. ".data[0] != 9 as u8 { return 92; }",
+                "}",
+            }, r = { "{}" } }
+        elseif neg == 2 then
+            return { k = "Raw", no_rustc = true, z = {
+                "{",
+                "    let mut " .. a .. " = Arena.new(4096).unwrap();",
+                "    let mut " .. p .. " = ClrPlayer { data: \"\" };",
+                "    clr_bad_branch(&mut " .. p .. ", &mut " .. a .. ", 7 as u8, x > 0);",
+                "    clr_bad_branch(&mut " .. p .. ", &mut " .. a .. ", 9 as u8, x > 0);",
+                "    if " .. p .. ".data[0] != 9 as u8 { return 92; }",
+                "}",
+            }, r = { "{}" } }
+        else
+            return { k = "Raw", no_rustc = true, z = {
+                "{",
+                "    let mut " .. a .. " = Arena.new(4096).unwrap();",
+                "    let mut " .. p .. " = ClrTwo { a: clr_fill(&" .. a .. ", 1 as u8), b: clr_fill(&" .. a .. ", 2 as u8) };",
+                "    clr_bad_two(&mut " .. p .. ", &mut " .. a .. ", 9 as u8);",
+                "    if " .. p .. ".b[0] != 2 as u8 { return 92; }",
+                "}",
+            }, r = { "{}" } }
+        end
+    end
+    return { k = "Raw", no_rustc = true, z = {
+        "{",
+        "    let mut " .. a .. " = Arena.new(4096).unwrap();",
+        "    let mut " .. p .. " = ClrPlayer { data: \"\" };",
+        "    " .. p .. ".switch(&mut " .. a .. ", 7 as u8);",
+        "    " .. p .. ".switch(&mut " .. a .. ", 9 as u8);",
+        "    if " .. p .. ".data[0] != 9 as u8 { return 92; }",
+        "}",
+    }, r = { "{}" } }
+end
+
+STMT.field_path_release = function()
+    P.needs_arena = true
+    P.needs_field_path_release = true
+    local escape = chance(boundary_pct)
+    local ar, p = fresh("fpa"), fresh("fpp")
+    tag("field-path-release")
+    if escape then
+        return { k = "Raw", no_rustc = true, z = {
+            "{",
+            "    let mut " .. ar .. " = FprArenas { rec: Arena.new(4096).unwrap(), data: Arena.new(4096).unwrap() };",
+            "    let mut " .. p .. " = FprPlayer { names: \"\", data: \"\" };",
+            "    fpr_set_names(&mut " .. p .. ", &" .. ar .. ".data);",
+            "    fpr_reset_data(&mut " .. ar .. ");",
+            "    if " .. p .. ".names[0] != 7 as u8 { return 92; }",
+            "}",
+        }, r = { "{}" } }
+    end
+    return { k = "Raw", no_rustc = true, z = {
+        "{",
+        "    let mut " .. ar .. " = FprArenas { rec: Arena.new(4096).unwrap(), data: Arena.new(4096).unwrap() };",
+        "    let mut " .. p .. " = FprPlayer { names: \"\", data: \"\" };",
+        "    fpr_set_names(&mut " .. p .. ", &" .. ar .. ".rec);",
+        "    fpr_reset_data(&mut " .. ar .. ");",
+        "    fpr_reset_data(&mut " .. ar .. ");",
+        "    if " .. p .. ".names[0] != 7 as u8 { return 92; }",
+        "}",
+    }, r = { "{}" } }
+end
+
+STMT.scalar_declared_stores = function()
+    P.needs_arena = true
+    P.needs_scalar_stores = true
+    local escape = chance(boundary_pct)
+    local p, a, v = fresh("sdp"), fresh("sda"), fresh("sdv")
+    tag("scalar-declared-stores")
+    if escape then
+        return { k = "Raw", z = {
+            "{",
+            "    let mut " .. a .. " = Arena.new(4096).unwrap();",
+            "    let mut " .. v .. ": Vec<SdsViewItem> = Vec::<SdsViewItem>.new();",
+            "    " .. v .. ".push(SdsViewItem { off: 7 as usize, s: sds_fill(&" .. a .. ", 5 as u8) });",
+            "    " .. a .. ".reset();",
+            "    if " .. v .. ".as_slice()[0].s[0] != 5 as u8 { return 92; }",
+            "}",
+        }, r = {
+            "{",
+            "    let mut " .. a .. " = Arena::new(4096).unwrap();",
+            "    let mut " .. v .. ": Vec<SdsViewItem<'_>> = Vec::new();",
+            "    " .. v .. ".push(SdsViewItem { off: 7, s: sds_fill(&" .. a .. ", 5) });",
+            "    " .. a .. ".reset();",
+            "    let _ = " .. v .. "[0].s.len();",
+            "}",
+        } }
+    end
+    return { k = "Raw", z = {
+        "{",
+        "    let mut " .. p .. " = SdsPlayer { pings: Vec::<SdsPing>.new(), entries: Vec::<usize>.new() };",
+        "    " .. p .. ".pings.push(SdsPing { t: 0 as u32, off: 7 as usize });",
+        "    " .. p .. ".push_ping(0 as usize);",
+        "    " .. p .. ".replace();",
+        "    if " .. p .. ".entries.as_slice()[0] != 7 as usize { return 92; }",
+        "}",
+    }, r = {
+        "{",
+        "    let mut " .. p .. " = SdsPlayer { pings: Vec::new(), entries: Vec::new() };",
+        "    " .. p .. ".pings.push(SdsPing { t: 0, off: 7 });",
+        "    " .. p .. ".push_ping(0);",
+        "    " .. p .. ".replace();",
+        "    let _ = " .. p .. ".entries[0];",
+        "}",
+    } }
+end
+
+STMT.closure_global_store = function()
+    P.needs_gap64 = true
+    local escape = chance(boundary_pct)
+    tag("closure-global-store")
+    if escape then
+        if chance(50) then
+            return { k = "Raw", no_rustc = true, z = {
+                "{",
+                "    g64_stash_local_bad();",
+                "}",
+            }, r = { "{}" } }
+        else
+            return { k = "Raw", no_rustc = true, z = {
+                "{",
+                "    g64_stash_struct_bad();",
+                "}",
+            }, r = { "{}" } }
+        end
+    end
+    return { k = "Raw", no_rustc = true, z = {
+        "{",
+        "    g64_stash_param(&G64_K);",
+        "}",
+    }, r = { "{}" } }
+end
+
 local BUILDERS = {
     { "let_int", STMT.let_int, 16 },
     { "let_mut_int", STMT.let_mut_int, 8 },
@@ -1546,6 +1844,12 @@ local BUILDERS = {
     { "vec_extend_and_clone_views", STMT.vec_extend_and_clone_views, 5 },
     { "owned_container_moved_views", STMT.owned_container_moved_views, 5 },
     { "by_value_aggregate_and_local_struct_ref", STMT.by_value_aggregate_and_local_struct_ref, 5 },
+    { "owner_beside_views", STMT.owner_beside_views, 5 },
+    { "field_overwrite_ends_borrow", STMT.field_overwrite_ends_borrow, 5 },
+    { "clears_before_release", STMT.clears_before_release, 5 },
+    { "field_path_release", STMT.field_path_release, 5 },
+    { "scalar_declared_stores", STMT.scalar_declared_stores, 5 },
+    { "closure_global_store", STMT.closure_global_store, 5 },
 }
 
 --- The calibration stream: one program per known memory-safety hole -------------------------------
@@ -3678,6 +3982,75 @@ local function print_decls(lang)
             end
         end
     end
+    if P.needs_owner_beside_views and lang ~= "rust" then
+        add("")
+        add("struct ObvLoaded { arena: Arena, data: [u8] }")
+        add("struct ObvPlayer { cur: ObvLoaded }")
+        add("struct ObvVecWrap { v: Vec<i32>, s: [i32] }")
+        add("#[borrows(a)]")
+        add("fn obv_fill(a: &Arena, b: u8) -> [u8] { let mut v: Vec<u8> = Vec.new_in(a); v.push(b); return v.as_slice(); }")
+        add("fn obv_load(b: u8) -> ObvLoaded { let a = Arena.new(4096).unwrap(); let d = obv_fill(&a, b); return ObvLoaded { arena: a, data: d }; }")
+        add("fn obv_bump(p: &mut ObvPlayer) { let n = p.cur.data.len; if n == 0 as usize { return; } }")
+        add("fn obv_repl(p: &mut ObvPlayer) { p.cur = obv_load(9 as u8); }")
+        add("fn obv_vec_load(val: i32) -> ObvVecWrap { let mut v: Vec<i32> = Vec::<i32>.new(); v.push(val); let s = v.as_slice(); return ObvVecWrap { v: v, s: s }; }")
+    end
+    if P.needs_field_overwrite and lang ~= "rust" then
+        add("")
+        add("struct FowPlayer { names: [u8], data: [u8] }")
+        add("enum FowEnum { View([u8]), Empty }")
+        add("#[borrows(a)]")
+        add("fn fow_fill(a: &Arena, b: u8) -> [u8] { let mut v: Vec<u8> = Vec.new_in(a); v.push(b); return v.as_slice(); }")
+        add("fn fow_clear_data(p: &mut FowPlayer) { p.data = \"\"; }")
+    end
+    if P.needs_clears_release and lang ~= "rust" then
+        add("")
+        add("struct ClrPlayer { data: [u8] }")
+        add("struct ClrTwo { a: [u8], b: [u8] }")
+        add("#[borrows(a)]")
+        add("fn clr_fill(a: &Arena, b: u8) -> [u8] { let mut v: Vec<u8> = Vec.new_in(a); v.push(b); return v.as_slice(); }")
+        add("impl ClrPlayer { pub fn switch(self: &mut ClrPlayer, a: &mut Arena, b: u8) { self.data = \"\"; a.reset(); self.data = clr_fill(a, b); } }")
+        add("fn clr_bad_after(p: &mut ClrPlayer, a: &mut Arena, b: u8) { a.reset(); p.data = \"\"; p.data = clr_fill(a, b); }")
+        add("fn clr_bad_branch(p: &mut ClrPlayer, a: &mut Arena, b: u8, c: bool) { if c { p.data = \"\"; } a.reset(); p.data = clr_fill(a, b); }")
+        add("fn clr_bad_two(p: &mut ClrTwo, ar: &mut Arena, b: u8) { p.a = \"\"; ar.reset(); p.a = clr_fill(ar, b); }")
+    end
+    if P.needs_field_path_release and lang ~= "rust" then
+        add("")
+        add("struct FprArenas { rec: Arena, data: Arena }")
+        add("struct FprPlayer { names: [u8], data: [u8] }")
+        add("#[borrows(a)]")
+        add("fn fpr_fill(a: &Arena, b: u8) -> [u8] { let mut v: Vec<u8> = Vec.new_in(a); v.push(b); return v.as_slice(); }")
+        add("fn fpr_set_names(p: &mut FprPlayer, a: &Arena) { p.names = fpr_fill(a, 7 as u8); }")
+        add("fn fpr_reset_data(ar: &mut FprArenas) { ar.data.reset(); }")
+    end
+    if P.needs_scalar_stores then
+        add("")
+        if lang == "rust" then
+            add("#[derive(Copy, Clone)]")
+            add("struct SdsPing { t: u32, off: usize }")
+            add("struct SdsPlayer { pings: Vec<SdsPing>, entries: Vec<usize> }")
+            add("impl SdsPlayer { fn push_ping(&mut self, i: usize) { let p = match self.pings.get(i) { Some(p) => *p, None => { return; } }; self.entries.push(p.off); } fn replace(&mut self) { self.pings = Vec::new(); } }")
+            add("struct SdsViewItem<'a> { off: usize, s: &'a [u8] }")
+            add("fn sds_fill<'a>(a: &'a Arena, b: u8) -> &'a [u8] { let mut v: ArenaVec<'a, u8> = ArenaVec::new_in(a); v.push(b); v.as_slice() }")
+        else
+            add("struct SdsPing { t: u32, off: usize }")
+            add("struct SdsPlayer { pings: Vec<SdsPing>, entries: Vec<usize> }")
+            add("impl SdsPlayer { pub fn push_ping(self: &mut SdsPlayer, i: usize) { let p = match self.pings.get(i) { Option.Some(p) => *p, Option.None => { return; } }; self.entries.push(p.off); } pub fn replace(self: &mut SdsPlayer) { self.pings.free(); self.pings = Vec::<SdsPing>.new(); } }")
+            add("struct SdsViewItem { off: usize, s: [u8] }")
+            add("#[borrows(a)]")
+            add("fn sds_fill(a: &Arena, b: u8) -> [u8] { let mut v: Vec<u8> = Vec.new_in(a); v.push(b); return v.as_slice(); }")
+        end
+    end
+    if P.needs_gap64 and lang ~= "rust" then
+        add("")
+        add("static mut G64_PTR: *i32 = 0 as *i32;")
+        add("static G64_K: i32 = 7;")
+        add("struct G64Wrap { f: fn() -> unit }")
+        add("fn g64_run(f: fn() -> unit) { f(); }")
+        add("fn g64_run_wrap(w: G64Wrap) { let g = w.f; g(); }")
+        add("fn g64_stash_param(p: &i32) { let r = p; g64_run(|| { G64_PTR = r as *i32; }); }")
+        add("fn g64_stash_local_bad() { let y = 42; let r = &y; g64_run(|| { G64_PTR = r as *i32; }); }")
+        add("fn g64_stash_struct_bad() { let y = 42; let r = &y; let w = G64Wrap { f: || { G64_PTR = r as *i32; } }; g64_run_wrap(w); }")
+    end
     if P.needs_grow_vec then
         add("")
         if lang == "rust" then
@@ -3935,8 +4308,8 @@ local function split_decls(decls, libname, importpath, main_text)
             if line == block_end then block_end = nil end
         elseif line:match("^import ") or line:match("^use ") or line == "" then
             table.insert(main, line); table.insert(order, { text = line })
-        elseif line:match("^static mut ") or line:match("^struct ") or line:match("^enum ") or line:match("^fn ") then
-            local name = line:match("^static mut ([%w_]+)") or line:match("^%a+ ([%w_]+)")
+        elseif line:match("^static mut ") or line:match("^static ") or line:match("^struct ") or line:match("^enum ") or line:match("^fn ") then
+            local name = line:match("^static mut ([%w_]+)") or line:match("^static ([%w_]+)") or line:match("^%a+ ([%w_]+)")
             local fname = line:match("^fn ([%w_]+)")
             table.insert(items, { name = name, line = line, contract = fname and CONTRACTS[fname], is_struct = line:match("^struct ") ~= nil })
             table.insert(order, { item = #items })

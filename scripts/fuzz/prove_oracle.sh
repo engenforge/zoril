@@ -181,7 +181,7 @@ good_mode() {
 }
 if [ "$ORACLE" = mode ] || [ "$ORACLE" = all ]; then
     stage zri-drops-contracts && mutate zri-drops-contracts src/interface_print.zrl 'if f.has_borrows {' 'if f.has_borrows && false {' \
-        && mutate zri-drops-contracts src/interface_print.zrl 'if f.has_stores {' 'if f.has_stores && false {' \
+        && mutate zri-drops-contracts src/interface_print.zrl 'if !f.has_stores { return; }' 'return;' \
         && compile zri-drops-contracts && prove_mode zri-drops-contracts || fails=$((fails + 1))
     stage digit-stem-raw && mutate digit-stem-raw src/il_cfg.zrl "if path[seg_start] >= '0' as u8 && path[seg_start] <= '9' as u8 {" 'if false {' \
         && compile digit-stem-raw && prove_mode digit-stem-raw || fails=$((fails + 1))
