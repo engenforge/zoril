@@ -2175,6 +2175,7 @@ impl ZirLowerer {
         let mut lookup_place = receiver_place;
         let mut peeled_deref = false;
         let mut peeled_place = self.no_place();
+        let mut peeled_shared_ref = false;
         loop {
             if lookup_ty == 0 as u32 { break; }
             let ty_tag = self.get_type_decl(lookup_ty).def.get_tag();
@@ -2190,6 +2191,11 @@ impl ZirLowerer {
             if inner_tag == ILTYPE_USER || inner_tag == ILTYPE_TUPLE || inner_tag == ILTYPE_SLICE {
                 lookup_ty = inner;
                 break;
+            }
+            if il_type::is_shared_pointer_tag(ty_tag) {
+                peeled_shared_ref = true;
+            } else if is_raw_pointer_tag(ty_tag) {
+                peeled_shared_ref = false;
             }
             peeled_place = lookup_place;
             peeled_deref = true;
@@ -2404,12 +2410,10 @@ impl ZirLowerer {
                 && self.is_ref_type(expected_recv_ty)
                 && (self.is_ref_type(self.get_place_type(&current_place))
                     || self.is_box_type(self.get_place_type(&current_place))) {
-                if self.is_box_type(self.get_place_type(&current_place))
+                if (self.is_box_type(self.get_place_type(&current_place))
+                    || is_mut_pointer_tag(self.get_type_tag(self.get_place_type(&current_place))))
                     && is_mut_pointer_tag(self.get_type_tag(expected_recv_ty))
-                    && peeled_deref
-                    && il_type::is_shared_pointer_tag(
-                        self.get_type_tag(self.get_place_type(&peeled_place))
-                    ) {
+                    && peeled_shared_ref {
                     self.report_error("cannot mutably borrow through immutable reference", span);
                 }
                 // The receiver is already `&T`/`&mut T` (`v.get(0)` on `v: &mut Vec`): the call

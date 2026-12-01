@@ -1372,7 +1372,7 @@ impl Monomorphizer {
         return !self.type_has_copy_impl(e.name);
     }
 
-    fn type_has_copy_impl(self: &Monomorphizer, type_name: u32) -> bool {
+    fn type_has_copy_impl(self: &mut Monomorphizer, type_name: u32) -> bool {
         let copy_name = self.intern_table.intern("Copy");
         let type_str = last_path_segment(self.intern_table.lookup(type_name));
         let ast: &AST = self.resolver.ast;

@@ -527,22 +527,20 @@ impl ZirVerifier {
                 if curr_ty != 0 as u32 {
                     let p_ty = self.get_type_decl(curr_ty);
                     let dtag = p_ty.def.get_tag();
-                    let next_is_agg_proj = (i + 1 as usize) < (*pl).projections.len
-                        && ((*pl).projections[i + 1 as usize].get_tag() == PROJ_INDEX
-                            || (*pl).projections[i + 1 as usize].get_tag() == PROJ_FIELD
-                            || (*pl).projections[i + 1 as usize].get_tag() == PROJ_TUPLEINDEX);
                     saw_deref = true;
-                    if !next_is_agg_proj || (dtag != ILTYPE_BOXED && dtag != ILTYPE_BOXEDMUT) {
-                        last_was_readonly = is_shared_pointer_tag(dtag);
+                    if is_shared_pointer_tag(dtag) {
+                        last_was_readonly = true;
+                    } else if is_raw_pointer_tag(dtag) {
+                        last_was_readonly = false;
                     }
                     self.readonly_is_slice = false;
                 }
                 curr_ty = self.get_ptr_inner_type(curr_ty);
             } else if tag == PROJ_FIELD || tag == PROJ_TUPLEINDEX || tag == PROJ_INDEX {
                 // Strip every pointer/box layer before the field/tuple/index access, exactly as
-                // get_field_index/get_field_type/get_slice_element_type do internally -- the
-                // last layer stripped is the one whose dereference actually reaches the
-                // aggregate, so it is the one whose read-only-ness governs this step.
+                // get_field_index/get_field_type/get_slice_element_type do internally. Once a
+                // shared reference has made the path read-only, subsequent Box or &mut layers
+                // keep it read-only (only a raw-pointer deref in unsafe can clear it).
                 if curr_ty != 0 as u32 {
                     let mut p_ty = self.get_type_decl(curr_ty);
                     let mut layer_tag = p_ty.def.get_tag();
@@ -550,8 +548,10 @@ impl ZirVerifier {
                         || layer_tag == ILTYPE_BOXED
                         || layer_tag == ILTYPE_BOXEDMUT {
                         saw_deref = true;
-                        if layer_tag != ILTYPE_BOXED && layer_tag != ILTYPE_BOXEDMUT {
-                            last_was_readonly = is_shared_pointer_tag(layer_tag);
+                        if is_shared_pointer_tag(layer_tag) {
+                            last_was_readonly = true;
+                        } else if is_raw_pointer_tag(layer_tag) {
+                            last_was_readonly = false;
                         }
                         self.readonly_is_slice = false;
                         curr_ty = self.get_ptr_inner_type(curr_ty);
@@ -4678,8 +4678,8 @@ impl ZirVerifier {
     fn param_is_by_ref(self: &ZirVerifier, fn_id: u32, idx: usize) -> bool {
         if (fn_id as usize) >= self.zil_module.functions.len() { return false; }
         let f = &self.zil_module.functions[fn_id as usize];
-        let sret_name = self.intern_table.intern("__sret");
-        let base = if f.params_len > 0 as usize && f.param(0).name == sret_name {
+        let base = if f.params_len > 0 as usize
+            && self.intern_table.lookup(f.param(0).name) == "__sret" {
             1 as usize
         } else {
             0 as usize
@@ -4691,8 +4691,8 @@ impl ZirVerifier {
     fn param_is_indirect(self: &ZirVerifier, fn_id: u32, idx: usize) -> bool {
         if (fn_id as usize) >= self.zil_module.functions.len() { return false; }
         let f = &self.zil_module.functions[fn_id as usize];
-        let sret_name = self.intern_table.intern("__sret");
-        let base = if f.params_len > 0 as usize && f.param(0).name == sret_name {
+        let base = if f.params_len > 0 as usize
+            && self.intern_table.lookup(f.param(0).name) == "__sret" {
             1 as usize
         } else {
             0 as usize
@@ -5662,9 +5662,8 @@ impl ZirVerifier {
     // does, so that name is the only authoritative signal here.
     fn call_get_sret_offset(self: &ZirVerifier, p_func: &ILFunction) -> usize {
         if p_func.params_len == 0 as usize { return 0 as usize; }
-        let sret_name = self.intern_table.intern("__sret");
         let p_param0 = p_func.param(0);
-        if p_param0.name == sret_name { return 1 as usize; }
+        if self.intern_table.lookup(p_param0.name) == "__sret" { return 1 as usize; }
         return 0 as usize;
     }
 

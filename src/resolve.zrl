@@ -468,22 +468,22 @@ impl Resolver {
         }
     }
 
-    fn slice_canonical_name(
+    fn slice_canonical_name_buf(
         self: &Resolver,
         elem_id: TypeId,
         mutable: bool,
-        type_params: [TypeParam]
-    ) -> u32 {
-        if elem_id == 0 as TypeId || (elem_id as usize) >= self.ast.types.len() { return 0 as u32; }
+        type_params: [TypeParam],
+        buf: &mut ByteVec
+    ) -> bool {
+        if elem_id == 0 as TypeId || (elem_id as usize) >= self.ast.types.len() { return false; }
         let p_elem = &self.ast.types[elem_id as usize];
         let elem_tag = p_elem.get_tag();
         let prefix: [u8] = if mutable { "M" } else { "S" };
         if elem_tag == TYPE_PRIMITIVE {
             let prim_name = primitive_type_name(p_elem.get_Primitive());
-            let mut buf = unsafe { ByteVec.new_raw(self.arena) };
             buf.push_slice(prefix);
             buf.push_slice(prim_name);
-            return self.intern_table.intern(buf.as_slice());
+            return true;
         }
         if elem_tag == TYPE_PATH {
             let path = p_elem.get_Path();
@@ -492,7 +492,6 @@ impl Resolver {
             for tp in type_params {
                 if tp.name == path_name { is_gen = true; break; }
             }
-            let mut buf = unsafe { ByteVec.new_raw(self.arena) };
             buf.push_slice(prefix);
             if is_gen {
                 buf.push_slice("_gen");
@@ -505,26 +504,49 @@ impl Resolver {
                     }
                 }
             }
-            return self.intern_table.intern(buf.as_slice());
+            return true;
         }
         if elem_tag == TYPE_SLICE || elem_tag == TYPE_SLICE_MUT {
-            let inner_name = self.slice_canonical_name(
+            buf.push_slice(prefix);
+            return self.slice_canonical_name_buf(
                 p_elem.get_Slice(),
                 elem_tag == TYPE_SLICE_MUT,
-                type_params
+                type_params,
+                buf
             );
-            if inner_name == 0 as u32 { return 0 as u32; }
-            let mut buf = unsafe { ByteVec.new_raw(self.arena) };
-            buf.push_slice(prefix);
-            buf.push_slice(self.intern_table.lookup(inner_name));
-            return self.intern_table.intern(buf.as_slice());
         }
-        return 0 as u32;
+        return false;
+    }
+
+    fn slice_canonical_name(
+        self: &mut Resolver,
+        elem_id: TypeId,
+        mutable: bool,
+        type_params: [TypeParam]
+    ) -> u32 {
+        let buf = unsafe { ByteVec.new_raw(self.arena) };
+        if !self.slice_canonical_name_buf(elem_id, mutable, type_params, buf) {
+            return 0 as u32;
+        }
+        return self.intern_table.intern(unsafe { (*buf).as_slice() });
+    }
+
+    fn find_slice_canonical_name(
+        self: &Resolver,
+        elem_id: TypeId,
+        mutable: bool,
+        type_params: [TypeParam]
+    ) -> u32 {
+        let buf = unsafe { ByteVec.new_raw(self.arena) };
+        if !self.slice_canonical_name_buf(elem_id, mutable, type_params, buf) {
+            return 0 as u32;
+        }
+        return self.intern_table.find(unsafe { (*buf).as_slice() });
     }
 
     // The name of the type an impl is for, through one pointer or reference; canonical
     // slice key (Su8, S_gen, Mu8) for slice types; 0 for a primitive, tuple, or function type.
-    fn impl_type_name(self: &Resolver, imp: &ImplDecl) -> u32 {
+    fn impl_type_name(self: &mut Resolver, imp: &ImplDecl) -> u32 {
         let t = imp.target_ty;
         if t == 0 as TypeId || (t as usize) >= self.ast.types.len() { return 0 as u32; }
         return match self.ast.types[t as usize] {
@@ -538,11 +560,25 @@ impl Resolver {
         };
     }
 
+    fn impl_type_name_find(self: &Resolver, imp: &ImplDecl) -> u32 {
+        let t = imp.target_ty;
+        if t == 0 as TypeId || (t as usize) >= self.ast.types.len() { return 0 as u32; }
+        return match self.ast.types[t as usize] {
+            Type.Path(path) => path.0,
+            Type.Ptr(inner) | Type.PtrMut(inner) | Type.Ref(inner) | Type.RefMut(inner) => {
+                match self.ast.types[inner as usize] { Type.Path(path) => path.0, _ => 0 as u32 }
+            },
+            Type.Slice(inner) => self.find_slice_canonical_name(inner, false, imp.type_params),
+            Type.SliceMut(inner) => self.find_slice_canonical_name(inner, true, imp.type_params),
+            _ => 0 as u32,
+        };
+    }
+
     // The declaration of the type impl IMPL_ID is for, as its own module sees the name; 0 for
     // a type that is not a declaration (a primitive, or an alias).
     pub fn impl_type_decl(self: &Resolver, impl_id: u32) -> u32 {
         let decl = self.ast.decls[impl_id as usize];
-        let type_name = self.impl_type_name(decl.get_Impl());
+        let type_name = self.impl_type_name_find(decl.get_Impl());
         if let Option.Some(sym) = self.lookup_root_from(type_name, decl.source_file()) {
             if let SymbolKind.Global(d) = sym.kind {
                 return match self.ast.decls[d as usize] {
@@ -568,7 +604,7 @@ impl Resolver {
         return self.ast.decls[(if d != 0 as u32 { d } else { impl_id }) as usize].source_file();
     }
 
-    fn slice_generic_key(self: &Resolver, target_ty: TypeId) -> u32 {
+    fn slice_generic_key(self: &mut Resolver, target_ty: TypeId) -> u32 {
         let mut buf = unsafe { ByteVec.new_raw(self.arena) };
         let mut curr = target_ty;
         while curr != 0 as TypeId && (curr as usize) < self.ast.types.len() {
@@ -1371,19 +1407,22 @@ impl Resolver {
         let text = text_buf.as_slice();
         let cut = path_sep(text);
         if cut == text.len { return self.lookup_bare(name, module); }
-        let head = self.intern_table.intern(subslice(text, 0 as usize, cut));
-        if module != 0 as u32 {
+        let head = self.intern_table.find(subslice(text, 0 as usize, cut));
+        if module != 0 as u32 && head != 0 as u32 {
             let target = self.namespaces.get(module, head);
             if target != 0 as u32 {
-                return self.lookup_in_module(
-                    self.intern_table.intern(subslice_from(text, cut + 2 as usize)),
-                    target
-                );
+                let rest = self.intern_table.find(subslice_from(text, cut + 2 as usize));
+                if rest == 0 as u32 { return Option.None; }
+                return self.lookup_in_module(rest, target);
             }
         }
-        if let Option.Some(ty) = self.lookup_bare(head, module) {
-            if let SymbolKind.Global(d) = ty.kind {
-                if let Option.Some(item) = self.item_of_type(name, d) { return Option.Some(item); }
+        if head != 0 as u32 {
+            if let Option.Some(ty) = self.lookup_bare(head, module) {
+                if let SymbolKind.Global(d) = ty.kind {
+                    if let Option.Some(item) = self.item_of_type(name, d) {
+                        return Option.Some(item);
+                    }
+                }
             }
         }
         return self.lookup_any(name, module);
@@ -1448,7 +1487,8 @@ impl Resolver {
         let text = self.intern_table.lookup(name);
         let cut = path_sep(text);
         if cut == text.len { return self.module_item(name, target, true); }
-        let head = self.intern_table.intern(subslice(text, 0 as usize, cut));
+        let head = self.intern_table.find(subslice(text, 0 as usize, cut));
+        if head == 0 as u32 { return Option.None; }
         if let Option.Some(ty) = self.module_item(head, target, true) {
             if let SymbolKind.Global(d) = ty.kind { return self.item_of_type(name, d); }
         }

@@ -131,7 +131,7 @@ impl InterfacePrinter {
     }
 
     // Methods are named from generic bodies either as `x.m()` or, via the parser, as `T_m`.
-    fn is_generic_method_ref(self: &InterfacePrinter, target_ty: TypeId, method: u32) -> bool {
+    fn is_generic_method_ref(self: &mut InterfacePrinter, target_ty: TypeId, method: u32) -> bool {
         if self.is_generic_ref(method) { return true; }
         let p_ty = &self.ast.types[target_ty as usize];
         let tag = p_ty.get_tag();
@@ -179,7 +179,7 @@ impl InterfacePrinter {
         return 0 as *mut ILFunction;
     }
 
-    fn write_summary_attr(self: &InterfacePrinter, p_f: *mut ILFunction, indent: [u8]) {
+    fn write_summary_attr(self: &mut InterfacePrinter, p_f: *mut ILFunction, indent: [u8]) {
         if p_f == 0 as *mut ILFunction { return; }
         let alloc = unsafe { (*p_f).arena_alloc_bytes };
         self.write(indent);
@@ -1199,7 +1199,7 @@ impl InterfacePrinter {
             && (f.is_export || (f.type_params.len == 0 as usize && !f.is_extern));
     }
 
-    fn emit_fn(self: &InterfacePrinter, f: &FnDecl) {
+    fn emit_fn(self: &mut InterfacePrinter, f: &FnDecl) {
         // A private function that a public generic body mentions is part of the interface too: the
         // body is instantiated in the consumer, which must be able to resolve and link the callee
         // (it stays unnameable from outside: the resolver rejects direct cross-module use).
@@ -1294,7 +1294,7 @@ impl InterfacePrinter {
 
     // IL name of a non-generic method is "<Type>_<method>"; look it up by file-scoped identity.
     fn find_method_func(
-        self: &InterfacePrinter,
+        self: &mut InterfacePrinter,
         target_ty: TypeId,
         method_name: u32,
         source_file: u32
@@ -1349,7 +1349,7 @@ impl InterfacePrinter {
 
     // Whether M, a method of IM, is in the interface: a public one, any one of a trait impl, one a
     // generic body uses, and a private non-generic one as a signature alone (see `emit_fn`).
-    fn method_is_written(self: &InterfacePrinter, im: &ImplDecl, m: &FnDecl) -> bool {
+    fn method_is_written(self: &mut InterfacePrinter, im: &ImplDecl, m: &FnDecl) -> bool {
         if m.default_of != 0 as u32 { return false; }
         if m.is_pub
             || im.trait_name != 0 as u32
@@ -1359,7 +1359,7 @@ impl InterfacePrinter {
         return m.type_params.len == 0 as usize && !self.ast.impl_is_generic(im);
     }
 
-    fn emit_impl(self: &InterfacePrinter, im: &ImplDecl) {
+    fn emit_impl(self: &mut InterfacePrinter, im: &ImplDecl) {
         let mut pub_method_count = im.assoc_types.len;
         let mut i = 0 as usize;
         while i < im.methods.len {
@@ -1454,7 +1454,7 @@ impl InterfacePrinter {
         self.write("}\n\n");
     }
 
-    fn method_is_private_signature(self: &InterfacePrinter, im: &ImplDecl, m: &FnDecl) -> bool {
+    fn method_is_private_signature(self: &mut InterfacePrinter, im: &ImplDecl, m: &FnDecl) -> bool {
         return !m.is_pub
             && im.trait_name == 0 as u32
             && !self.is_generic_method_ref(im.target_ty, m.name);
@@ -1472,7 +1472,7 @@ impl InterfacePrinter {
         return sa.len < sb.len;
     }
 
-    fn emit_method(self: &InterfacePrinter, im: &ImplDecl, m: &FnDecl) {
+    fn emit_method(self: &mut InterfacePrinter, im: &ImplDecl, m: &FnDecl) {
         let is_gen = m.type_params.len > 0 as usize || self.ast.impl_is_generic(im);
         let private_signature = self.method_is_private_signature(im, m);
         if !is_gen && !private_signature {
@@ -1545,9 +1545,10 @@ impl InterfacePrinter {
             self.write(self.table.lookup(*line));
         }
         let target = self.target_source_file;
-        for d in self.ast.decls.as_slice() {
+        for di in 0 as usize..self.ast.decls.len() {
+            let d = self.ast.decls[di];
             if d.source_file() != target { continue; }
-            match *d {
+            match d {
                 Decl.Fn(f) => {
                     if !self.is_private_signature_fn(&f) { self.emit_fn(&f); }
                 },

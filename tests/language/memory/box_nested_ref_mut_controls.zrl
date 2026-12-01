@@ -1,0 +1,51 @@
+// expected exit 0
+// Positive controls for mutating through &mut Box<Box<...>>, &mut Box<T>, and &mut &mut T.
+struct Point {
+    x: i64,
+}
+
+impl Point {
+    fn bump(self: &mut Point, dx: i64) {
+        self.x = self.x + dx;
+    }
+}
+
+fn write_nested_index(p: &mut Box<Box<[i64; 4]>>, idx: usize, val: i64) {
+    p[idx] = val;
+}
+
+fn write_nested_method(p: &mut Box<Box<Point>>, dx: i64) {
+    p.bump(dx);
+}
+
+fn write_deref(p: &mut Box<i64>, val: i64) {
+    **p = val;
+}
+
+fn write_mut_mut_method(p: &mut &mut Point, dx: i64) {
+    p.bump(dx);
+}
+
+fn main() -> i32 {
+    let arr = box [1 as i64, 2, 3, 4];
+    let mut barr = box arr;
+    write_nested_index(&mut barr, 2 as usize, 99 as i64);
+    if barr[2] != 99 { return 1; }
+
+    let pt = box Point { x: 10 };
+    let mut bpt = box pt;
+    write_nested_method(&mut bpt, 5);
+    if bpt.x != 15 { return 2; }
+
+    let x: i64 = 1;
+    let mut bi = box x;
+    write_deref(&mut bi, 42 as i64);
+    if *bi != 42 { return 3; }
+
+    let mut pt2 = Point { x: 20 };
+    let mut rpt = &mut pt2;
+    write_mut_mut_method(&mut rpt, 7);
+    if pt2.x != 27 { return 4; }
+
+    return 0;
+}

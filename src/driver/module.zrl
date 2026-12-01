@@ -116,7 +116,7 @@ impl Driver {
         return self.type_holds_reference(il);
     }
 
-    fn is_ref_self(self: &Driver, f: &FnDecl) -> bool {
+    fn is_ref_self(self: &mut Driver, f: &FnDecl) -> bool {
         if f.params.len == 0 as usize { return false; }
         if f.params[0].name != self.resolver.intern_table.intern("self") { return false; }
         let ty_id = f.params[0].ty;

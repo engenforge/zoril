@@ -375,9 +375,8 @@ impl QBEEmitter {
 
     fn emit_type_token(self: &QBEEmitter, ty_id: u32) {
         if self.is_aggregate(ty_id) {
-            let name = self.get_aggregate_name(ty_id);
             self.qbe_write(":");
-            self.qbe_write(self.intern_table.lookup(name));
+            self.emit_aggregate_name(ty_id);
         } else {
             self.emit_abi_class(ty_id);
         }
@@ -722,38 +721,24 @@ impl QBEEmitter {
         }
     }
 
-    fn get_aggregate_name(self: &QBEEmitter, ty_id: u32) -> u32 {
-        if ty_id == 0 as u32
-            || ty_id == 0xffffffff as u32
-            || ty_id as usize > self.module.types.len() {
-            return 0 as u32;
-        }
-        let p_ty = &self.module.types[ty_id as usize - 1 as usize];
-        if (*p_ty).name != 0 as u32 { return (*p_ty).name; }
-
-        let mut buf: [u8; 32] = [0; 32];
-        let mut v = ty_id as u64;
-        let mut i = 30 as usize;
-        while v > 0 as u64 {
-            buf[i] = ((v % 10 as u64) + 48 as u64) as u8;
-            v = v / 10 as u64;
-            i = i - 1 as usize;
-        }
-        buf[i] = 'T' as u8;
-        // A stack array has no safe array-to-slice spelling yet; `i` is in 0..31.
-        return self.intern_table.intern(unsafe {
-            @slice((&buf as usize + i) as *u8, 31 as usize - i)
-        });
-    }
-
     // `current_func` is set per function being emitted; single marked forge.
     fn cur_func(self: &QBEEmitter) -> &ILFunction {
         return unsafe { &*self.current_func };
     }
 
     fn emit_aggregate_name(self: &QBEEmitter, ty_id: u32) {
-        let name = self.get_aggregate_name(ty_id);
-        self.qbe_write(self.intern_table.lookup(name));
+        if ty_id == 0 as u32
+            || ty_id == 0xffffffff as u32
+            || ty_id as usize > self.module.types.len() {
+            return;
+        }
+        let p_ty = &self.module.types[ty_id as usize - 1 as usize];
+        if (*p_ty).name != 0 as u32 {
+            self.qbe_write(self.intern_table.lookup((*p_ty).name));
+            return;
+        }
+        self.qbe_write("T");
+        self.write_u64(ty_id as u64);
     }
 
     fn emit_class(self: &QBEEmitter, ty_id: u32) {
@@ -1021,9 +1006,8 @@ impl QBEEmitter {
                             self.qbe_write(self.intern_table.lookup(real_name));
                             self.qbe_write("\n");
                         }
-                        let name = self.get_aggregate_name(ty_id);
                         self.qbe_write("type :");
-                        self.qbe_write(self.intern_table.lookup(name));
+                        self.emit_aggregate_name(ty_id);
                         self.qbe_write(" = { ");
                         self.emit_aggregate_layout(ty_id);
                         self.qbe_write(" }\n");
@@ -1039,9 +1023,8 @@ impl QBEEmitter {
         while i2 < types_len {
             let ty_id = i2 as u32 + 1 as u32;
             if !emitted[i2] && self.is_aggregate(ty_id) {
-                let name = self.get_aggregate_name(ty_id);
                 self.qbe_write("type :");
-                self.qbe_write(self.intern_table.lookup(name));
+                self.emit_aggregate_name(ty_id);
                 self.qbe_write(" = { ");
                 self.emit_aggregate_layout(ty_id);
                 self.qbe_write(" }\n");

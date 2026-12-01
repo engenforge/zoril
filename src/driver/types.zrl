@@ -82,7 +82,7 @@ impl Driver {
     }
 
     fn slice_elem_matches(
-        self: &Driver,
+        self: &mut Driver,
         p_elem_ty: &Type,
         elem_ty: u32,
         imp_type_params: [TypeParam]

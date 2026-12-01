@@ -1,0 +1,10 @@
+// expected compile fail
+// EXPECT: cannot mutably borrow 'p' because it is behind a shared reference
+fn bad(p: &Box<i64>) {
+    let r = &mut (**p);
+    *r = 9;
+}
+
+fn main() -> i32 {
+    return 0;
+}

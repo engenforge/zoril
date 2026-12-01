@@ -18,6 +18,7 @@ pub struct InternTable {
 impl InternTable {
     pub fn new(a: &Arena) -> &mut InternTable;
     pub fn hash(s: [u8]) -> u64;
+    pub fn find(self: &InternTable, buf: [u8]) -> u32;
     pub fn intern(self: &mut InternTable, buf: [u8]) -> u32;
     pub fn lookup(self: &InternTable, id: u32) -> [u8];
 }
@@ -65,6 +66,13 @@ pub fn hash(s: [u8]) -> u64;
 ```
 
 	Computes the 64-bit hash of string buffer buf.
+
+*find*
+```
+pub fn find(self: &InternTable, buf: [u8]) -> u32;
+```
+
+	Looks up buf in the table without interning it; returns 0 if absent.
 
 *intern*
 ```

@@ -1,0 +1,9 @@
+// expected compile fail
+// EXPECT: cannot assign to 'p' because it is behind a shared reference
+fn bad(p: &Box<Box<[i64; 4]>>) {
+    p[2] = 9;
+}
+
+fn main() -> i32 {
+    return 0;
+}

@@ -1,0 +1,19 @@
+// expected compile fail
+// EXPECT: cannot mutably borrow through immutable reference
+struct Point {
+    x: i64,
+}
+
+impl Point {
+    fn bump(self: &mut Point) {
+        self.x = self.x + 1;
+    }
+}
+
+fn bad(p: &&mut Point) {
+    p.bump();
+}
+
+fn main() -> i32 {
+    return 0;
+}
