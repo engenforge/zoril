@@ -102,6 +102,10 @@ local function feature_list()
         -- post-v0.2.0 provenance/summary builders and gap_64
         "owner-beside-views", "field-overwrite-ends-borrow", "clears-before-release",
         "field-path-release", "scalar-declared-stores", "closure-global-store",
+        -- core safe-language widening (defer, ?, guards, or-patterns, for/while let, widths/float, assoc/multi-bound, stdlib collections, &Box)
+        "defer-cleanup", "try-operator", "match-guard", "or-pattern",
+        "for-and-while-let", "int-widths-and-float", "assoc-type-and-multi-bound",
+        "stdlib-collections", "box-ref-method-and-index",
     }
     table.sort(fs)
     return fs
@@ -1798,6 +1802,453 @@ STMT.closure_global_store = function()
     }, r = { "{}" } }
 end
 
+STMT.defer_cleanup = function()
+    P.needs_defer = true
+    local escape = chance(boundary_pct)
+    local b, c, g = fresh("dfb"), fresh("dfc"), fresh("dfg")
+    tag("defer-cleanup")
+    if escape then
+        return { k = "Raw", no_rustc = true, z = {
+            "{",
+            "    let " .. b .. ": Box<i32> = box 7;",
+            "    defer { let _ = *" .. b .. "; };",
+            "    let " .. c .. " = " .. b .. ";",
+            "    if *" .. c .. " != 7 { return 92; }",
+            "}",
+        }, r = { "{}" } }
+    end
+    if chance(50) then
+        return { k = "Raw", no_rustc = true, z = {
+            "{",
+            "    if dfr_lifo_early() != 321 { return 92; }",
+            "}",
+        }, r = { "{}" } }
+    else
+        return { k = "Raw", no_rustc = true, z = {
+            "{",
+            "    DFR_LOG = 0;",
+            "    {",
+            "        let " .. g .. " = DfrGuard { tag: 1 };",
+            "        defer { DFR_LOG = DFR_LOG * 10 + 2; };",
+            "        if " .. g .. ".tag != 1 { return 92; }",
+            "    }",
+            "    if DFR_LOG != 21 && DFR_LOG != 12 { return 92; }",
+            "}",
+        }, r = { "{}" } }
+    end
+end
+
+STMT.try_operator = function()
+    P.needs_try_op = true
+    P.uses_option = true
+    local escape = chance(boundary_pct)
+    local r = fresh("tyr")
+    tag("try-operator")
+    if escape then
+        P.needs_try_op_escape = true
+        return { k = "Raw", z = {
+            "{",
+            "    let " .. r .. ": Result<Box<i32>, i32> = Result.Ok(box 7);",
+            "    let _ = try_ref_box_bad(&" .. r .. ");",
+            "}",
+        }, r = {
+            "{",
+            "    let " .. r .. ": Result<Box<i32>, i32> = Ok(Box::new(7));",
+            "    let _ = try_ref_box_bad(&" .. r .. ");",
+            "}",
+        } }
+    end
+    local variant = rnd(3)
+    if variant == 1 then
+        return { k = "Raw", z = {
+            "{",
+            "    match try_res_flow(true) { Result.Ok(v) => { if v != 12 { return 92; } }, Result.Err(_) => { return 92; } }",
+            "    match try_res_flow(false) { Result.Ok(_) => { return 92; }, Result.Err(e) => { if e != 9 { return 92; } } }",
+            "}",
+        }, r = {
+            "{",
+            "    match try_res_flow(true) { Ok(v) => { if v != 12 { std::process::exit(92); } }, Err(_) => { std::process::exit(92); } }",
+            "    match try_res_flow(false) { Ok(_) => { std::process::exit(92); }, Err(e) => { if e != 9 { std::process::exit(92); } } }",
+            "}",
+        } }
+    elseif variant == 2 then
+        return { k = "Raw", z = {
+            "{",
+            "    match try_opt_flow(true) { Option.Some(v) => { if v != 12 { return 92; } }, Option.None => { return 92; } }",
+            "    match try_opt_flow(false) { Option.Some(_) => { return 92; }, Option.None => {} }",
+            "}",
+        }, r = {
+            "{",
+            "    match try_opt_flow(true) { Some(v) => { if v != 12 { std::process::exit(92); } }, None => { std::process::exit(92); } }",
+            "    match try_opt_flow(false) { Some(_) => { std::process::exit(92); }, None => {} }",
+            "}",
+        } }
+    else
+        return { k = "Raw", z = {
+            "{",
+            "    match try_box_flow(true) { Result.Ok(b) => { if *b != 7 { return 92; } }, Result.Err(_) => { return 92; } }",
+            "}",
+        }, r = {
+            "{",
+            "    match try_box_flow(true) { Ok(b) => { if *b != 7 { std::process::exit(92); } }, Err(_) => { std::process::exit(92); } }",
+            "}",
+        } }
+    end
+end
+
+STMT.match_guard = function()
+    P.needs_match_guard = true
+    local escape = chance(boundary_pct)
+    local e, o, v = fresh("mge"), fresh("mgo"), fresh("mgv")
+    tag("match-guard")
+    if escape then
+        return { k = "Raw", z = {
+            "{",
+            "    let mut " .. e .. " = MgBox.A(box 7);",
+            "    let " .. v .. " = match " .. e .. " { MgBox.A(b) if { " .. e .. " = MgBox.B; *b > 0 } => *b, MgBox.A(_) => 1, MgBox.B => 0 };",
+            "    if " .. v .. " != 7 { return 92; }",
+            "}",
+        }, r = {
+            "{",
+            "    let mut " .. e .. " = MgBox::A(Box::new(7));",
+            "    let " .. v .. " = match " .. e .. " { MgBox::A(b) if { " .. e .. " = MgBox::B; *b > 0 } => *b, MgBox::A(_) => 1, MgBox::B => 0 };",
+            "    if " .. v .. " != 7 { std::process::exit(92); }",
+            "}",
+        } }
+    end
+    if chance(50) then
+        return { k = "Raw", z = {
+            "{",
+            "    let " .. e .. " = MgBox.A(box 7);",
+            "    let " .. v .. " = match " .. e .. " { MgBox.A(b) if *b > 3 => *b, MgBox.A(_) => 1, MgBox.B => 0 };",
+            "    if " .. v .. " != 7 { return 92; }",
+            "}",
+        }, r = {
+            "{",
+            "    let " .. e .. " = MgBox::A(Box::new(7));",
+            "    let " .. v .. " = match " .. e .. " { MgBox::A(b) if *b > 3 => *b, MgBox::A(_) => 1, MgBox::B => 0 };",
+            "    if " .. v .. " != 7 { std::process::exit(92); }",
+            "}",
+        } }
+    else
+        return { k = "Raw", z = {
+            "{",
+            "    let " .. e .. " = MgBox.A(box 7);",
+            "    let mut " .. o .. ": i32 = 0;",
+            "    let " .. v .. " = match " .. e .. " { MgBox.A(b) if { " .. o .. " = 5; *b > 3 } => *b + " .. o .. ", MgBox.A(_) => 1, MgBox.B => 0 };",
+            "    if " .. v .. " != 12 { return 92; }",
+            "}",
+        }, r = {
+            "{",
+            "    let " .. e .. " = MgBox::A(Box::new(7));",
+            "    let mut " .. o .. ": i32 = 0;",
+            "    let " .. v .. " = match " .. e .. " { MgBox::A(b) if { " .. o .. " = 5; *b > 3 } => *b + " .. o .. ", MgBox::A(_) => 1, MgBox::B => 0 };",
+            "    if " .. v .. " != 12 { std::process::exit(92); }",
+            "}",
+        } }
+    end
+end
+
+STMT.or_pattern = function()
+    P.needs_or_pattern = true
+    local escape = chance(boundary_pct)
+    local e, k, v = fresh("ore"), fresh("ork"), fresh("orv")
+    tag("or-pattern")
+    if escape then
+        return { k = "Raw", z = {
+            "{",
+            "    let " .. e .. " = OrBox.A(box 7);",
+            "    let " .. v .. " = match &" .. e .. " { OrBox.A(b) | OrBox.B(b) => or_take_box(b), OrBox.N => 0 };",
+            "    if " .. v .. " != 7 { return 92; }",
+            "}",
+        }, r = {
+            "{",
+            "    let " .. e .. " = OrBox::A(Box::new(7));",
+            "    let " .. v .. " = match &" .. e .. " { OrBox::A(b) | OrBox::B(b) => or_take_box(b), OrBox::N => 0 };",
+            "    if " .. v .. " != 7 { std::process::exit(92); }",
+            "}",
+        } }
+    end
+    if chance(50) then
+        return { k = "Raw", z = {
+            "{",
+            "    let " .. k .. ": i32 = 2;",
+            "    let " .. e .. " = OrEnum.B(7);",
+            "    let " .. v .. " = (match " .. k .. " { 1 | 2 | 3 => 5, _ => 0 }) + (match " .. e .. " { OrEnum.A(n) | OrEnum.B(n) => n, OrEnum.N => 0 });",
+            "    if " .. v .. " != 12 { return 92; }",
+            "}",
+        }, r = {
+            "{",
+            "    let " .. k .. ": i32 = 2;",
+            "    let " .. e .. " = OrEnum::B(7);",
+            "    let " .. v .. " = (match " .. k .. " { 1 | 2 | 3 => 5, _ => 0 }) + (match " .. e .. " { OrEnum::A(n) | OrEnum::B(n) => n, OrEnum::N => 0 });",
+            "    if " .. v .. " != 12 { std::process::exit(92); }",
+            "}",
+        } }
+    else
+        return { k = "Raw", z = {
+            "{",
+            "    let " .. e .. " = OrEnum.A(7);",
+            "    let " .. v .. " = match &" .. e .. " { OrEnum.A(n) | OrEnum.B(n) => *n, OrEnum.N => 0 };",
+            "    if " .. v .. " != 7 { return 92; }",
+            "}",
+        }, r = {
+            "{",
+            "    let " .. e .. " = OrEnum::A(7);",
+            "    let " .. v .. " = match &" .. e .. " { OrEnum::A(n) | OrEnum::B(n) => *n, OrEnum::N => 0 };",
+            "    if " .. v .. " != 7 { std::process::exit(92); }",
+            "}",
+        } }
+    end
+end
+
+STMT.for_and_while_let = function()
+    P.needs_for_while_let = true
+    P.uses_option = true
+    local escape = chance(boundary_pct)
+    local s, it, a, v = fresh("fws"), fresh("fwi"), fresh("fwa"), fresh("fwv")
+    tag("for-and-while-let")
+    if escape then
+        P.needs_arena = true
+        return { k = "Raw", z = {
+            "{",
+            "    let mut " .. v .. ": Vec<i32> = Vec::<i32>.new();",
+            "    " .. v .. ".push(1); " .. v .. ".push(2); " .. v .. ".push(3);",
+            "    let mut " .. it .. " = FwlSliceIter { s: " .. v .. ".as_slice(), idx: 0 as usize };",
+            "    let mut " .. s .. ": i32 = 0;",
+            "    while let Option.Some(n) = " .. it .. ".next() { " .. v .. ".push(9); " .. s .. " = " .. s .. " + n; }",
+            "    if " .. s .. " != 6 { return 92; }",
+            "}",
+        }, r = {
+            "{",
+            "    let mut " .. v .. ": Vec<i32> = Vec::new();",
+            "    " .. v .. ".push(1); " .. v .. ".push(2); " .. v .. ".push(3);",
+            "    let mut " .. it .. " = FwlSliceIter { s: " .. v .. ".as_slice(), idx: 0 };",
+            "    let mut " .. s .. ": i32 = 0;",
+            "    while let Some(n) = " .. it .. ".next() { " .. v .. ".push(9); " .. s .. " = " .. s .. " + n; }",
+            "    let _ = " .. s .. ";",
+            "}",
+        } }
+    end
+    if chance(50) then
+        return { k = "Raw", z = {
+            "{",
+            "    let mut " .. s .. ": i32 = 0;",
+            "    for " .. a .. " in 0..5 { if " .. a .. " == 2 { continue; } " .. s .. " = " .. s .. " + " .. a .. "; }",
+            "    if " .. s .. " != 8 { return 92; }",
+            "}",
+        }, r = {
+            "{",
+            "    let mut " .. s .. ": i32 = 0;",
+            "    for " .. a .. " in 0..5 { if " .. a .. " == 2 { continue; } " .. s .. " = " .. s .. " + " .. a .. "; }",
+            "    if " .. s .. " != 8 { std::process::exit(92); }",
+            "}",
+        } }
+    else
+        return { k = "Raw", z = {
+            "{",
+            "    let mut " .. it .. " = FwlRangeIter { cur: 1, end: 5 };",
+            "    let mut " .. s .. ": i32 = 0;",
+            "    while let Option.Some(n) = " .. it .. ".next() { if n == 2 { continue; } " .. s .. " = " .. s .. " + n; }",
+            "    if " .. s .. " != 8 { return 92; }",
+            "}",
+        }, r = {
+            "{",
+            "    let mut " .. it .. " = FwlRangeIter { cur: 1, end: 5 };",
+            "    let mut " .. s .. ": i32 = 0;",
+            "    while let Some(n) = " .. it .. ".next() { if n == 2 { continue; } " .. s .. " = " .. s .. " + n; }",
+            "    if " .. s .. " != 8 { std::process::exit(92); }",
+            "}",
+        } }
+    end
+end
+
+STMT.int_widths_and_float = function()
+    local a, b, c, d, f1, f2 = fresh("iwa"), fresh("iwb"), fresh("iwc"), fresh("iwd"), fresh("iwf"), fresh("iwg")
+    tag("int-widths-and-float")
+    if chance(50) then
+        return { k = "Raw", z = {
+            "{",
+            "    let " .. a .. ": u16 = 300 as u16;",
+            "    let " .. b .. ": u8 = " .. a .. " as u8;",
+            "    let " .. c .. ": i8 = -1 as i8;",
+            "    let " .. d .. ": i64 = (" .. c .. " as i64) + ((65537 as u64) as u16) as i64;",
+            "    if " .. b .. " != 44 as u8 || " .. d .. " != 0 as i64 { return 92; }",
+            "}",
+        }, r = {
+            "{",
+            "    let " .. a .. ": u16 = 300;",
+            "    let " .. b .. ": u8 = " .. a .. " as u8;",
+            "    let " .. c .. ": i8 = -1;",
+            "    let " .. d .. ": i64 = (" .. c .. " as i64) + ((65537u64) as u16) as i64;",
+            "    if " .. b .. " != 44 || " .. d .. " != 0 { std::process::exit(92); }",
+            "}",
+        } }
+    else
+        return { k = "Raw", z = {
+            "{",
+            "    let " .. f1 .. ": f64 = 3.5;",
+            "    let " .. f2 .. ": f64 = 2.5;",
+            "    if " .. f1 .. " < " .. f2 .. " || (" .. f1 .. " + " .. f2 .. ") as i32 != 6 { return 92; }",
+            "}",
+        }, r = {
+            "{",
+            "    let " .. f1 .. ": f64 = 3.5;",
+            "    let " .. f2 .. ": f64 = 2.5;",
+            "    if " .. f1 .. " < " .. f2 .. " || (" .. f1 .. " + " .. f2 .. ") as i32 != 6 { std::process::exit(92); }",
+            "}",
+        } }
+    end
+end
+
+STMT.assoc_type_and_multi_bound = function()
+    P.needs_assoc_multi = true
+    local m = fresh("amb")
+    tag("assoc-type-and-multi-bound")
+    return { k = "Raw", z = {
+        "{",
+        "    let " .. m .. " = MbVal { v: 5 };",
+        "    if mb_combine(&" .. m .. ") != 13 || at_read(&" .. m .. ") != 5 { return 92; }",
+        "}",
+    }, r = {
+        "{",
+        "    let " .. m .. " = MbVal { v: 5 };",
+        "    if mb_combine(&" .. m .. ") != 13 || at_read(&" .. m .. ") != 5 { std::process::exit(92); }",
+        "}",
+    } }
+end
+
+STMT.stdlib_collections = function()
+    P.needs_arena = true
+    P.needs_stdlib_colls = true
+    local escape = chance(boundary_pct)
+    local a, m, k, bv, s = fresh("sca"), fresh("scm"), fresh("sck"), fresh("scb"), fresh("scs")
+    tag("stdlib-collections")
+    local variant = rnd(3)
+    if variant == 1 then
+        if escape then
+            return { k = "Raw", no_rustc = true, z = {
+                "{",
+                "    let mut " .. a .. " = Arena.new(1 << 20).unwrap();",
+                "    let mut " .. m .. " = HashMap::<u64, u64>.new(&" .. a .. ");",
+                "    let " .. k .. " = 7 as u64;",
+                "    " .. m .. ".insert(" .. k .. ", 42 as u64);",
+                "    " .. a .. ".reset();",
+                "    match " .. m .. ".get(&" .. k .. ") { Some(v) => { if *v != 42 as u64 { return 92; } }, None => { return 92; } }",
+                "}",
+            }, r = { "{}" } }
+        end
+        return { k = "Raw", no_rustc = true, z = {
+            "{",
+            "    let " .. a .. " = Arena.new(1 << 20).unwrap();",
+            "    let mut " .. m .. " = HashMap::<u64, u64>.new(&" .. a .. ");",
+            "    let " .. k .. " = 7 as u64;",
+            "    " .. m .. ".insert(" .. k .. ", 42 as u64);",
+            "    match " .. m .. ".get(&" .. k .. ") { Some(v) => { if *v != 42 as u64 { return 92; } }, None => { return 92; } }",
+            "}",
+        }, r = { "{}" } }
+    elseif variant == 2 then
+        if escape then
+            return { k = "Raw", no_rustc = true, z = {
+                "{",
+                "    let mut " .. a .. " = Arena.new(4096).unwrap();",
+                "    let " .. bv .. " = ByteVec.new(&" .. a .. ");",
+                "    " .. bv .. ".push(65 as u8);",
+                "    " .. a .. ".reset();",
+                "    if " .. bv .. ".as_slice()[0] != 65 as u8 { return 92; }",
+                "}",
+            }, r = { "{}" } }
+        end
+        return { k = "Raw", no_rustc = true, z = {
+            "{",
+            "    let " .. a .. " = Arena.new(4096).unwrap();",
+            "    let " .. bv .. " = ByteVec.new(&" .. a .. ");",
+            "    " .. bv .. ".push(65 as u8);",
+            "    if " .. bv .. ".as_slice()[0] != 65 as u8 { return 92; }",
+            "}",
+        }, r = { "{}" } }
+    else
+        if escape then
+            return { k = "Raw", no_rustc = true, z = {
+                "{",
+                "    let mut " .. a .. " = Arena.new(4096).unwrap();",
+                "    let mut " .. s .. " = String.new_in(&" .. a .. ");",
+                "    " .. s .. ".push_str(\"hi\");",
+                "    " .. a .. ".reset();",
+                "    if " .. s .. ".as_slice().len != 2 as usize { return 92; }",
+                "}",
+            }, r = { "{}" } }
+        end
+        return { k = "Raw", no_rustc = true, z = {
+            "{",
+            "    let " .. a .. " = Arena.new(4096).unwrap();",
+            "    let mut " .. s .. " = String.new_in(&" .. a .. ");",
+            "    " .. s .. ".push_str(\"hi\");",
+            "    if " .. s .. ".as_slice().len != 2 as usize { return 92; }",
+            "}",
+        }, r = { "{}" } }
+    end
+end
+
+STMT.box_ref_method_and_index = function()
+    P.needs_box_ref_mi = true
+    local escape = chance(boundary_pct)
+    local b, r, a = fresh("bmb"), fresh("bmr"), fresh("bma")
+    tag("box-ref-method-and-index")
+    if escape then
+        if chance(50) then
+            return { k = "Raw", z = {
+                "{",
+                "    let " .. b .. ": Box<BrmPt> = box BrmPt { a: 3, b: 4 };",
+                "    let " .. r .. ": &Box<BrmPt> = &" .. b .. ";",
+                "    " .. r .. ".bump();",
+                "}",
+            }, r = {
+                "{",
+                "    let " .. b .. ": Box<BrmPt> = Box::new(BrmPt { a: 3, b: 4 });",
+                "    let " .. r .. ": &Box<BrmPt> = &" .. b .. ";",
+                "    " .. r .. ".bump();",
+                "}",
+            } }
+        else
+            return { k = "Raw", z = {
+                "{",
+                "    let " .. a .. ": Box<[i32; 4]> = box [1, 2, 3, 4];",
+                "    let " .. r .. ": &Box<[i32; 4]> = &" .. a .. ";",
+                "    " .. r .. "[2] = 9;",
+                "}",
+            }, r = {
+                "{",
+                "    let " .. a .. ": Box<[i32; 4]> = Box::new([1, 2, 3, 4]);",
+                "    let " .. r .. ": &Box<[i32; 4]> = &" .. a .. ";",
+                "    " .. r .. "[2] = 9;",
+                "}",
+            } }
+        end
+    end
+    return { k = "Raw", z = {
+        "{",
+        "    let mut " .. b .. ": Box<BrmPt> = box BrmPt { a: 3, b: 4 };",
+        "    let " .. r .. ": &mut Box<BrmPt> = &mut " .. b .. ";",
+        "    " .. r .. ".bump();",
+        "    let mut " .. a .. ": Box<[i32; 4]> = box [1, 2, 3, 4];",
+        "    let ra: &mut Box<[i32; 4]> = &mut " .. a .. ";",
+        "    ra[2] = 9;",
+        "    if " .. r .. ".sum() != 8 || ra[2] != 9 { return 92; }",
+        "}",
+    }, r = {
+        "{",
+        "    let mut " .. b .. ": Box<BrmPt> = Box::new(BrmPt { a: 3, b: 4 });",
+        "    let " .. r .. ": &mut Box<BrmPt> = &mut " .. b .. ";",
+        "    " .. r .. ".bump();",
+        "    let mut " .. a .. ": Box<[i32; 4]> = Box::new([1, 2, 3, 4]);",
+        "    let ra: &mut Box<[i32; 4]> = &mut " .. a .. ";",
+        "    ra[2] = 9;",
+        "    if " .. r .. ".sum() != 8 || ra[2] != 9 { std::process::exit(92); }",
+        "}",
+    } }
+end
+
 local BUILDERS = {
     { "let_int", STMT.let_int, 16 },
     { "let_mut_int", STMT.let_mut_int, 8 },
@@ -1850,6 +2301,15 @@ local BUILDERS = {
     { "field_path_release", STMT.field_path_release, 5 },
     { "scalar_declared_stores", STMT.scalar_declared_stores, 5 },
     { "closure_global_store", STMT.closure_global_store, 5 },
+    { "defer_cleanup", STMT.defer_cleanup, 5 },
+    { "try_operator", STMT.try_operator, 5 },
+    { "match_guard", STMT.match_guard, 5 },
+    { "or_pattern", STMT.or_pattern, 5 },
+    { "for_and_while_let", STMT.for_and_while_let, 5 },
+    { "int_widths_and_float", STMT.int_widths_and_float, 5 },
+    { "assoc_type_and_multi_bound", STMT.assoc_type_and_multi_bound, 5 },
+    { "stdlib_collections", STMT.stdlib_collections, 5 },
+    { "box_ref_method_and_index", STMT.box_ref_method_and_index, 5 },
 }
 
 --- The calibration stream: one program per known memory-safety hole -------------------------------
@@ -4051,6 +4511,119 @@ local function print_decls(lang)
         add("fn g64_stash_local_bad() { let y = 42; let r = &y; g64_run(|| { G64_PTR = r as *i32; }); }")
         add("fn g64_stash_struct_bad() { let y = 42; let r = &y; let w = G64Wrap { f: || { G64_PTR = r as *i32; } }; g64_run_wrap(w); }")
     end
+    if P.needs_defer and lang ~= "rust" then
+        add("")
+        add("static mut DFR_LOG: i32 = 0;")
+        add("struct DfrGuard { tag: i32 }")
+        add("impl Drop for DfrGuard { pub fn drop(self: DfrGuard) { DFR_LOG = DFR_LOG * 10 + self.tag; } }")
+        add("fn dfr_step(s: i32) { DFR_LOG = DFR_LOG * 10 + s; }")
+        add("fn dfr_lifo_early() -> i32 { DFR_LOG = 0; { defer dfr_step(1); defer dfr_step(2); defer dfr_step(3); } return DFR_LOG; }")
+    end
+    if P.needs_try_op then
+        add("")
+        if lang == "rust" then
+            add("fn try_res_step(ok: bool) -> Result<i32, i32> { if ok { Ok(10) } else { Err(9) } }")
+            add("fn try_res_flow(ok: bool) -> Result<i32, i32> { let v = try_res_step(ok)?; Ok(v + 2) }")
+            add("fn try_opt_step(some: bool) -> Option<i32> { if some { Some(10) } else { None } }")
+            add("fn try_opt_flow(some: bool) -> Option<i32> { let v = try_opt_step(some)?; Some(v + 2) }")
+            add("fn try_box_step(ok: bool) -> Result<Box<i32>, i32> { if ok { Ok(Box::new(7)) } else { Err(1) } }")
+            add("fn try_box_flow(ok: bool) -> Result<Box<i32>, i32> { let b = try_box_step(ok)?; Ok(b) }")
+            if P.needs_try_op_escape then
+                add("fn try_ref_box_bad(r: &Result<Box<i32>, i32>) -> Result<Box<i32>, i32> { let b = (*r)?; Ok(b) }")
+            end
+        else
+            add("import \"core.zrl\";")
+            add("use core::Result;")
+            add("fn try_res_step(ok: bool) -> Result<i32, i32> { if ok { return Result.Ok(10); } return Result.Err(9); }")
+            add("fn try_res_flow(ok: bool) -> Result<i32, i32> { let v = try_res_step(ok)?; return Result.Ok(v + 2); }")
+            add("fn try_opt_step(some: bool) -> Option<i32> { if some { return Option.Some(10); } return Option.None; }")
+            add("fn try_opt_flow(some: bool) -> Option<i32> { let v = try_opt_step(some)?; return Option.Some(v + 2); }")
+            add("fn try_box_step(ok: bool) -> Result<Box<i32>, i32> { if ok { return Result.Ok(box 7); } return Result.Err(1); }")
+            add("fn try_box_flow(ok: bool) -> Result<Box<i32>, i32> { let b = try_box_step(ok)?; return Result.Ok(b); }")
+            if P.needs_try_op_escape then
+                add("fn try_ref_box_bad(r: &Result<Box<i32>, i32>) -> Result<Box<i32>, i32> { let b = r?; return Result.Ok(b); }")
+            end
+        end
+    end
+    if P.needs_match_guard then
+        add("")
+        if lang == "rust" then
+            add("enum MgBox { A(Box<i32>), B }")
+        else
+            add("enum MgBox { A(Box<i32>), B }")
+        end
+    end
+    if P.needs_or_pattern then
+        add("")
+        if lang == "rust" then
+            add("enum OrEnum { A(i32), B(i32), N }")
+            add("enum OrBox { A(Box<i32>), B(Box<i32>), N }")
+            add("fn or_take_box(b: Box<i32>) -> i32 { *b }")
+        else
+            add("enum OrEnum { A(i32), B(i32), N }")
+            add("enum OrBox { A(Box<i32>), B(Box<i32>), N }")
+            add("fn or_take_box(b: Box<i32>) -> i32 { return *b; }")
+        end
+    end
+    if P.needs_for_while_let then
+        add("")
+        if lang == "rust" then
+            add("struct FwlRangeIter { cur: i32, end: i32 }")
+            add("impl FwlRangeIter { fn next(&mut self) -> Option<i32> { if self.cur >= self.end { None } else { let v = self.cur; self.cur += 1; Some(v) } } }")
+            add("struct FwlSliceIter<'a> { s: &'a [i32], idx: usize }")
+            add("impl<'a> FwlSliceIter<'a> { fn next(&mut self) -> Option<i32> { if self.idx >= self.s.len() { None } else { let v = self.s[self.idx]; self.idx += 1; Some(v) } } }")
+        else
+            add("struct FwlRangeIter { cur: i32, end: i32 }")
+            add("impl FwlRangeIter { pub fn next(self: &mut FwlRangeIter) -> Option<i32> { if self.cur >= self.end { return Option.None; } let v = self.cur; self.cur = self.cur + 1; return Option.Some(v); } }")
+            add("struct FwlSliceIter { s: [i32], idx: usize }")
+            add("impl FwlSliceIter { pub fn next(self: &mut FwlSliceIter) -> Option<i32> { if self.idx >= self.s.len { return Option.None; } let v = self.s[self.idx]; self.idx = self.idx + 1 as usize; return Option.Some(v); } }")
+        end
+    end
+    if P.needs_assoc_multi then
+        add("")
+        if lang == "rust" then
+            add("trait AtGet { type Out; fn at_get(&self) -> Self::Out; }")
+            add("trait MbA { fn mb_a(&self) -> i32; }")
+            add("trait MbB { fn mb_b(&self) -> i32; }")
+            add("struct MbVal { v: i32 }")
+            add("impl AtGet for MbVal { type Out = i32; fn at_get(&self) -> i32 { self.v } }")
+            add("impl MbA for MbVal { fn mb_a(&self) -> i32 { self.v + 1 } }")
+            add("impl MbB for MbVal { fn mb_b(&self) -> i32 { self.v + 2 } }")
+            add("fn mb_combine<T: MbA + MbB>(x: &T) -> i32 { x.mb_a() + x.mb_b() }")
+            add("fn at_read<T: AtGet>(x: &T) -> T::Out { x.at_get() }")
+        else
+            add("trait AtGet { type Out; fn at_get(self: &Self) -> Self::Out; }")
+            add("trait MbA { fn mb_a(self: &Self) -> i32; }")
+            add("trait MbB { fn mb_b(self: &Self) -> i32; }")
+            add("struct MbVal { v: i32 }")
+            add("impl AtGet for MbVal { type Out = i32; fn at_get(self: &MbVal) -> i32 { return self.v; } }")
+            add("impl MbA for MbVal { fn mb_a(self: &MbVal) -> i32 { return self.v + 1; } }")
+            add("impl MbB for MbVal { fn mb_b(self: &MbVal) -> i32 { return self.v + 2; } }")
+            add("fn mb_combine<T: MbA + MbB>(x: &T) -> i32 { return x.mb_a() + x.mb_b(); }")
+            add("fn at_read<T: AtGet>(x: &T) -> T::Out { return x.at_get(); }")
+        end
+    end
+    if P.needs_stdlib_colls and lang ~= "rust" then
+        add("")
+        add("import \"hashmap.zrl\";")
+        add("import \"bytevec.zrl\";")
+        if not P.needs_string_view then
+            add("import \"string.zrl\";")
+        end
+        add("use hashmap::HashMap;")
+        add("use bytevec::ByteVec;")
+        add("use string::String;")
+    end
+    if P.needs_box_ref_mi then
+        add("")
+        if lang == "rust" then
+            add("struct BrmPt { a: i32, b: i32 }")
+            add("impl BrmPt { fn sum(&self) -> i32 { self.a + self.b } fn bump(&mut self) { self.a += 1; } }")
+        else
+            add("struct BrmPt { a: i32, b: i32 }")
+            add("impl BrmPt { pub fn sum(self: &BrmPt) -> i32 { return self.a + self.b; } pub fn bump(self: &mut BrmPt) { self.a = self.a + 1; } }")
+        end
+    end
     if P.needs_grow_vec then
         add("")
         if lang == "rust" then
@@ -4308,7 +4881,7 @@ local function split_decls(decls, libname, importpath, main_text)
             if line == block_end then block_end = nil end
         elseif line:match("^import ") or line:match("^use ") or line == "" then
             table.insert(main, line); table.insert(order, { text = line })
-        elseif line:match("^static mut ") or line:match("^static ") or line:match("^struct ") or line:match("^enum ") or line:match("^fn ") then
+        elseif line:match("^static mut ") or line:match("^static ") or line:match("^struct ") or line:match("^enum ") or line:match("^fn ") or line:match("^trait ") then
             local name = line:match("^static mut ([%w_]+)") or line:match("^static ([%w_]+)") or line:match("^%a+ ([%w_]+)")
             local fname = line:match("^fn ([%w_]+)")
             table.insert(items, { name = name, line = line, contract = fname and CONTRACTS[fname], is_struct = line:match("^struct ") ~= nil })
@@ -4754,6 +5327,7 @@ if mode ~= "mismatch" and mode ~= "calibration" then
                 if P.needs_arena then taken.mem = true; taken.vec = true end
                 if P.needs_string_view then taken.string = true end
                 if P.needs_vec_clone then taken.vec = true; taken.clone = true end
+                if P.needs_stdlib_colls then taken.hashmap = true; taken.string = true; taken.io = true end
                 local lib_names = {}
                 for _, nm in ipairs(LIB_NAMES) do if not taken[nm] then table.insert(lib_names, nm) end end
                 local pick = ((seed * 7 + i * 13) % #lib_names) + 1
