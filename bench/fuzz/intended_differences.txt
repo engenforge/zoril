@@ -26,7 +26,11 @@
 # So the accepted spelling is the one where no borrow is live after the read, and nothing can observe
 # the write it is about to make. Accepted on purpose, with the reason here rather than in a comment
 # nobody reads. Refresh the date by re-measuring, not by editing it.
-E0503 write-through-mut-ref 2027-01-12
+# Re-measured 2026-12-01 (id:9tv9a): i32 last-use (`*rm = x; return x - 3;`) exits 0, live (`*rm = x;
+# *rm = 9;`) refused (`cannot use 'x' while it is mutably borrowed`); owning `Arena` and `Box` last-use
+# pass `--checked` (exits 0; reading `x` afterwards refused as moved) and live refused (`cannot use ...
+# while it is mutably borrowed` / `cannot move borrowed value`); `Drop` struct refused in both.
+E0503 write-through-mut-ref 2027-03-01
 #
 # The lesson that came out of that quarantine is a rule now (bench/fuzz/README.md): a shape is never
 # cleared on a `Copy` type alone - always test one that owns a resource as well, because ownership is
