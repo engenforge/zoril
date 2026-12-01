@@ -2808,6 +2808,16 @@ impl QBEEmitter {
         }
         if from_is_f64 { self.qbe_write("dtosi"); return; }
 
+        // Sub-word integer targets live in 32-bit `w` registers in QBE, so narrowing or
+        // signedness casts must mask and sign/zero-extend rather than copying upper bits.
+        if to_tag == ILPRIM_U8 {
+            self.qbe_write("extub");
+            return;
+        }
+        if to_tag == ILPRIM_I8 { self.qbe_write("extsb"); return; }
+        if to_tag == ILPRIM_U16 { self.qbe_write("extuh"); return; }
+        if to_tag == ILPRIM_I16 { self.qbe_write("extsh"); return; }
+
         let from_is_w = self.is_w_tag(from_tag);
         let to_is_w = self.is_w_tag(to_tag);
 
