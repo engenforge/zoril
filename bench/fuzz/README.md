@@ -124,48 +124,48 @@ Rows 16 and 18 were _valid Rust programs_ all along: their defect was a drop cou
 
 When a fix changes a row, update this table and `scripts/fuzz_calibrate.sh` together; a row whose state differs from the table fails `make fuzz-calibrate`, which `make test` and `make preflight` run.
 
-## The release-bar run (2026-11-22/23)
+## The release-bar run (2026-12-01/03)
 
 The release bar is a fixed budget of programs that **compiled and ran** (the crash oracle's sample): **2,500,000**, a budget the project set for the alpha. The run used the compositional generator in `--mode mix` (the main stream, the fixed calibration programs and the mismatch stream) on the compiler sources named by the fingerprint below, through the shipping pipeline (`build/zoril` -> `build/zilc` -> `qbe` -> `as` -> `ld`), with every oracle on: the `rustc` differential oracle, the checked build, mode-diff (whole-program vs staged `zbuild`), the value canaries, the drop accounting, the expected-value oracle and runtime trap checks.
 
 Two machine-readable lines make the record checkable rather than remembered. The **fingerprint** is one content hash per compiler-source directory (`src/`, `stdlib/`, `tools/zilc/`, `tools/zbuild/`, `rt/`; `zbuild` is part of the fuzzed pipeline, so a record that covers it carries all five, covering whole-program and separate compilation of single-module and multi-module programs), taken over that directory's files **excluding Markdown** (`scripts/lib/fuzz_fresh.sh` computes it; the run prints the same line). A document is not a compiler input, so editing `rt/README.md`, `tools/zilc/README.md` or any other page leaves the record fresh, while adding, removing, renaming or editing a code file changes its directory's hash. `scripts/check_fuzz_fresh.sh` compares the record's hashes with the working tree and names the directory whose code differs, while the recording step of a release runs the same check with `--strict`, which refuses while they differ. The **headline** is the figure every page that cites this record must quote, and the same gate checks that they do (`doc/SAFETY.md` §7 requires it in the same commit as the record).
 
-fingerprint: src=a70b6b75cdf1cd673ffdd9e4a8338cf2dac0b8cce776e8891616bd682d913b90 stdlib=87acc18a5e4554558cd1c3edb25c4bc3e3094127a0874dad4322ba63d06f74d0 tools/zilc=2626b5c64b939541cadd0c95b85106143892f13fce19e9c26998dd69aecb4285 tools/zbuild=be62d296717d41aadc1266199e851826ce85b6b615cc85f6499bfab1d0ad6760 rt=41d323141d5fa12a516378fb9a12d0965aa9ce31ffd41197cc8eedc9ee1b7773
+fingerprint: src=27a6d32f4324ddd5c1690b2a1ebd3f725f8c661d1d107032e5185a9d1ed9cfc6 stdlib=a1420d7a1466eaac62929be067d625a9a3abc5cc75a17e040ea5c085cd3271ba tools/zilc=343dcd1df39b0b33fc11801e1fd4cb892969feac95634037f824ddd1ca1d2e34 tools/zbuild=be62d296717d41aadc1266199e851826ce85b6b615cc85f6499bfab1d0ad6760 rt=41d323141d5fa12a516378fb9a12d0965aa9ce31ffd41197cc8eedc9ee1b7773
 
-headline: 2528508 programs compiled and ran
+headline: 2618597 programs compiled and ran
 
-Launched as `make fuzz-release` (`--jobs 16 --seeds 1-882000 --count 8 --mode mix --ran 2500000 --release`) on commit `7400b3f` (`0.1.0-alpha-323-g7400b3f`), from 2026-11-22T01:23:27Z to 2026-11-23T00:44:33Z.
+Launched as `make fuzz-release-start SEEDS=1-987000 RAN=2500000` (`--jobs 16 --seeds 1-987000 --count 8 --mode mix --ran 2500000 --release`) on commit `8b9138b` (`0.2.0-34-g8b9138b`), from 2026-12-01T18:19:08Z to 2026-12-03T03:20:05Z.
 
-- **Compiler:** the release build of those sources (`0.1.0-alpha-323-g7400b3f`), through the shipping pipeline
+- **Compiler:** the release build of those sources (`0.2.0-34-g8b9138b`), through the shipping pipeline
 - **Oracles:** `rustc` 1.100.0 (`0ef1bc386 2026-11-09`), checked build, mode-diff (`zbuild`), canaries, drop accounting, expected-value oracle, runtime trap checks, all on
-- **Seeds:** 1 - 882,000 (x 8), over 16 workers
-- **Programs generated:** **7,056,026** in the main stream
-- **Compiled and ran:** **2,528,508** (35.8%), 1.1% over the bar
-- **Rejected by Zoril:** 2,465,492 in the main stream (2,465,513 total including 21 in the mismatch stream)
-- **Traps:** 39,457 (32,774 with exit 134, 6,683 with exit 136)
+- **Seeds:** 1 - 987,000 (x 8), over 16 workers
+- **Programs generated:** **7,896,026** in the main stream
+- **Compiled and ran:** **2,618,597** (33.2%), 4.7% over the bar
+- **Rejected by Zoril:** 3,454,906 in the main stream (3,454,927 total including 21 in the mismatch stream)
+- **Traps:** 33,702 (28,099 with exit 134, 5,603 with exit 136)
 - **Faults:** **0** (no signal other than expected traps, no canary or drop-count mismatch, no poison read, no value checksum mismatch, no timeout)
 - **`rustc` candidates:** **0**
 - **Generator bugs (`[GEN-BUG]`):** 0
 - **Expired allowlist entries:** 0
 - **Mismatch stream:** 24 programs: 21 refused (the expected outcome), **0 accepted**
-- **Known holes (reported apart from the search):** 2,062,029 marked programs: **0 still open**, 24 fixed, 1,989,943 not reached, **0 faulted with the switch off**, 72,062 not reproduced in this run
-- **Expected-value oracle:** 5,052,233 programs carried a checksum (exit 93 on a mismatch), 239,859 could not be followed by the generator's interpreter; 0 mismatches
-- **Mode-diff (whole-program vs staged `zbuild`):** 9,584,558 builds compared, **0 disagreements**
-- **Listed differences (`[DIFF]`):** **28,087**
-- **Infer-diffs (`[INFER-DIFF]`):** 6,177
-- **Value mix:** 13,147,646 of 35,534,091 values own something (37%)
-- **Feature coverage:** **104/104 features**
-- **Wall time:** **23h21m** (16 workers; 83 generated and 30 compiled-and-ran programs a second)
+- **Known holes (reported apart from the search):** 1,822,526 marked programs: **0 still open**, 24 fixed, 1,772,025 not reached, **0 faulted with the switch off**, 50,477 not reproduced in this run
+- **Expected-value oracle:** 5,742,421 programs carried a checksum (exit 93 on a mismatch), 179,099 could not be followed by the generator's interpreter; 0 mismatches
+- **Mode-diff (whole-program vs staged `zbuild`):** 10,514,647 builds compared, **0 disagreements**
+- **Listed differences (`[DIFF]`):** **16,993**
+- **Infer-diffs (`[INFER-DIFF]`):** 3,121
+- **Value mix:** 12,778,208 of 33,954,676 values own something (37%)
+- **Feature coverage:** **119/119 features**
+- **Wall time:** **33h00m** (16 workers; about 66 generated and 22 compiled-and-ran programs a second)
 
 Notes on the record:
 
-- **Zero faults and zero candidates:** no checked-code crash, signal other than expected traps, or oracle mismatch occurred across the 2,528,508 programs that compiled and ran, and no program Zoril accepted was flagged as an unclassified candidate by the `rustc` differential oracle.
-- **Mode-diff:** 9,584,558 builds compared whole-program compilation against staged `zbuild` across single-module and multi-module programs, with 0 disagreements.
-- **Listed differences:** one entry was active in `intended_differences.txt`: `E0503 write-through-mut-ref 2027-01-12` (28,087 programs).
-- **Runtime traps:** 39,457 programs trapped on bounds checks or division/modulo by zero (32,774 exit 134, 6,683 exit 136), matching the exit codes predicted by the generator's trap analyzer.
-- **Expected-value oracle:** 5,052,233 programs carried a checksum evaluated ahead of time by the generator's interpreter; zero value-faults occurred. 239,859 programs had constructs the interpreter could not evaluate and were recorded as unchecked.
-- **Coverage report:** all 104 declared generator features were generated during the run.
-- **Infer-diffs:** Zoril's borrow check rejected 6,177 programs `rustc` accepts; a rejection is a usability gap, not a safety finding.
+- **Zero faults and zero candidates:** no checked-code crash, signal other than expected traps, or oracle mismatch occurred across the 2,618,597 programs that compiled and ran, and no program Zoril accepted was flagged as an unclassified candidate by the `rustc` differential oracle.
+- **Mode-diff:** 10,514,647 builds compared whole-program compilation against staged `zbuild` across single-module and multi-module programs, with 0 disagreements.
+- **Listed differences:** one entry was active in `intended_differences.txt`: `E0503 write-through-mut-ref 2027-03-01` (16,993 programs).
+- **Runtime traps:** 33,702 programs trapped on bounds checks or division/modulo by zero (28,099 exit 134, 5,603 exit 136), matching the exit codes predicted by the generator's trap analyzer.
+- **Expected-value oracle:** 5,742,421 programs carried a checksum evaluated ahead of time by the generator's interpreter; zero value-faults occurred. 179,099 programs had constructs the interpreter could not evaluate and were recorded as unchecked.
+- **Coverage report:** all 119 declared generator features were generated during the run.
+- **Infer-diffs:** Zoril's borrow check rejected 3,121 programs `rustc` accepts; a rejection is a usability gap, not a safety finding.
 
 ## Findings
 
