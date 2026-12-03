@@ -64,7 +64,14 @@ rm -f "$git_log"
 real_git="$(command -v git)"
 cat << EOF > "$git_shim_dir/git"
 #!/bin/sh
-caller=\$(ps -o args= -p "\$PPID" 2>/dev/null || echo "unknown")
+caller=\$(ps -o args= -p "\$PPID" 2>/dev/null || true)
+if [ -z "\$caller" ]; then
+    caller=\$(ps -o pid=,args= 2>/dev/null | awk -v p="\$PPID" '\$1 == p { \$1=""; sub(/^[[:space:]]+/, ""); print; exit }' || true)
+fi
+if [ -z "\$caller" ]; then
+    caller=\$(ps 2>/dev/null | awk -v p="\$PPID" '\$1 == p { \$1=""; \$2=""; \$3=""; sub(/^[[:space:]]+/, ""); print; exit }' || true)
+fi
+[ -n "\$caller" ] || caller="unknown"
 printf '%s: git %s\n' "\$caller" "\$*" >> "\$USER_TOOLS_GIT_LOG"
 case "\$caller" in
     *scripts/version.sh*) exec "$real_git" "\$@" ;;
