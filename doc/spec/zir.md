@@ -1,4 +1,4 @@
-# Zoril Intermediate Representation (ZIR) Specification v0.2.0
+# Zoril Intermediate Representation (ZIR) Specification v0.3.0
 
 ## 1. Introduction and Motivation
 

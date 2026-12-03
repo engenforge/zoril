@@ -1,4 +1,4 @@
-# Known Issues in Zoril v0.2.0
+# Known Issues in Zoril v0.3.0
 
 This document records known limitations, bootstrap dialect boundaries, and open issues across the shipped Zoril components. In accordance with the release policy, any issue that had a straightforward fix has been resolved; remaining items are documented here with the technical rationale.
 
@@ -55,7 +55,7 @@ For functions containing tens of thousands of instructions in a single basic blo
 
 ### Target Architecture
 
-`v0.2.0` targets **Linux x86_64**. Portability to other operating systems (FreeBSD, OpenBSD, macOS, Windows) and CPU architectures (AArch64, RISC-V) is planned for future milestones; see [the roadmap](doc/ROADMAP.md#portability).
+`v0.3.0` targets **Linux x86_64**. Portability to other operating systems (FreeBSD, OpenBSD, macOS, Windows) and CPU architectures (AArch64, RISC-V) is planned for future milestones; see [the roadmap](doc/ROADMAP.md#portability).
 
 ---
 

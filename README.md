@@ -3,7 +3,7 @@
 # Zoril
 
 > [!NOTE]
-> This is an early alpha stage compiler (`v0.2.0`). Although extensive testing and safety verification have been conducted, bugs likely exist. In addition, there may be breaking changes to the language, standard library, and ABI prior to the `v1.0.0` release. See [Stability Statement](doc/STABILITY.md) and [Known Issues](KNOWN_ISSUES.md).
+> This is an alpha stage compiler (`v0.3.0`). Although extensive testing and safety verification have been conducted, bugs likely exist. In addition, there may be breaking changes to the language, standard library, and ABI prior to the `v1.0.0` release. See [Stability Statement](doc/STABILITY.md) and [Known Issues](KNOWN_ISSUES.md).
 
 **Zoril** (Zero Overhead Regional Inference Language) is a small, self-hosted systems programming language inspired by Rust that rejects many memory errors at compile time and traps known bounds errors at run time; [What Zoril Checks](doc/SAFETY.md) lists what is checked and what is left to the programmer. This repository holds the self-hosted Zoril compiler (written in Zoril) and its standard library.
 
