@@ -345,7 +345,13 @@ if [ "$_eval_jobs" -gt "$MUTATION_JOBS" ]; then
 fi
 [ "$_eval_jobs" -lt 1 ] && _eval_jobs=1
 
-MUTATION_TIMEOUT="${MUTATION_TIMEOUT:-20}"
+MUTATION_TIMEOUT="${MUTATION_TIMEOUT:-45}"
+if [ -n "${MUTATION_RETRY_TIMEOUT:-}" ]; then
+    MUTATION_RETRY_TIMEOUT="$MUTATION_RETRY_TIMEOUT"
+else
+    MUTATION_RETRY_TIMEOUT=$(( MUTATION_TIMEOUT * 2 ))
+    [ "$MUTATION_RETRY_TIMEOUT" -lt 60 ] && MUTATION_RETRY_TIMEOUT=60
+fi
 if [ -z "${MUTATION_TEST_JOBS:-}" ]; then
     _test_jobs=$(( _ncpus / _eval_jobs ))
     [ "$_test_jobs" -lt 1 ] && _test_jobs=1
@@ -357,8 +363,8 @@ fi
 
 # suite_failures COMPILER WORKDIR [MUTANT_ID] — find the first failing test of the mutant.
 # If a previous catching test was cached in $MUTATION_CACHE/MUTANT_ID, it runs that test
-# first (fast path). Otherwise, it runs the per-file suite with --fail-fast and a short
-# timeout (default 5s) to stop at the first new failure. If all per-file tests pass,
+# first (fast path). Otherwise, it runs the per-file suite with --fail-fast and a per-test
+# timeout (default 45s) to stop at the first new failure. If all per-file tests pass,
 # it runs perf-gate, fmt-check and static-image to catch performance, formatting or
 # nondeterministic-data regressions.
 suite_failures() {
@@ -427,7 +433,7 @@ suite_failures() {
         fi
     fi
 
-    # Run per-file tests with --fail-fast and short per-test timeout.
+    # Run per-file tests with --fail-fast and per-test timeout.
     rm -f "$_work/results"
     _test_jobs="$MUTATION_TEST_JOBS"
     if [ -n "$MUTATION_SUITE_PATHS" ]; then
@@ -439,10 +445,24 @@ suite_failures() {
     fi
     _first_fail=$(awk -F'\t' '$1 == "FAIL" { print $2; exit }' "$_work/results" 2>/dev/null)
     if [ -n "$_first_fail" ]; then
-        # Re-verify the single failing test in isolation to guard against transient fork/scheduler flakes.
-        if TR_TIMEOUT="$MUTATION_TIMEOUT" ZORIL_CC="$_cc" ZORIL_STDLIB="$_stdlib" TR_WORK="$_work/tests_retry" \
+        # Re-verify the single failing test in isolation with a longer timeout to distinguish
+        # a genuine catch from a slow test timing out under CPU contention (e.g. during make test).
+        if TR_TIMEOUT="$MUTATION_RETRY_TIMEOUT" ZORIL_CC="$_cc" ZORIL_STDLIB="$_stdlib" TR_WORK="$_work/tests_retry" \
            ./scripts/test.sh --quiet "$_first_fail" >/dev/null 2>&1; then
-            _first_fail=""
+            # The first failure was a transient timeout/flake that stopped --fail-fast early;
+            # re-run the suite with the longer timeout and lower concurrency so tests after
+            # the flake are not skipped.
+            rm -f "$_work/results"
+            _retry_jobs=$(( _test_jobs / 2 ))
+            [ "$_retry_jobs" -lt 1 ] && _retry_jobs=1
+            if [ -n "$MUTATION_SUITE_PATHS" ]; then
+                TR_JOBS="$_retry_jobs" TR_TIMEOUT="$MUTATION_RETRY_TIMEOUT" ZORIL_CC="$_cc" ZORIL_STDLIB="$_stdlib" TR_WORK="$_work/tests" \
+                    ./scripts/test.sh --quiet --fail-fast --results "$_work/results" $MUTATION_SUITE_PATHS > "$_work/suite.log" 2>&1 || true
+            else
+                TR_JOBS="$_retry_jobs" TR_TIMEOUT="$MUTATION_RETRY_TIMEOUT" ZORIL_CC="$_cc" ZORIL_STDLIB="$_stdlib" TR_WORK="$_work/tests" \
+                    ./scripts/test.sh --quiet --fail-fast --results "$_work/results" tests corpus > "$_work/suite.log" 2>&1 || true
+            fi
+            _first_fail=$(awk -F'\t' '$1 == "FAIL" { print $2; exit }' "$_work/results" 2>/dev/null)
         fi
     fi
     if [ -n "$_first_fail" ]; then
