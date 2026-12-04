@@ -41,19 +41,22 @@ tmp="$(mktemp -d "${TMPDIR:-/tmp}/zoril_finalize_XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT INT TERM
 ulimit -s 262144 2>/dev/null || true
 
-# Each side build has the tool's own file name in another directory: ld records the object's name in the binary.
+# Build both generations at the same object path: GNU ld 2.35 (Rocky Linux 9) records the full .o path
+# in STT_FILE, so building into different directories makes gen1 and gen2 differ in .strtab.
 FINAL_DIR=build/final
+WORK="$FINAL_DIR/work"
 A="$FINAL_DIR/gen1"
 B="$FINAL_DIR/gen2"
-clean() { rm -f "$A"/* "$B"/*; rmdir "$A" "$B" "$FINAL_DIR" 2>/dev/null || true; }
+clean() { rm -f "$WORK"/* "$A"/* "$B"/*; rmdir "$WORK" "$A" "$B" "$FINAL_DIR" 2>/dev/null || true; }
 trap 'clean; rm -rf "$tmp"' EXIT INT TERM
-mkdir -p "$A" "$B"
+mkdir -p "$WORK" "$A" "$B"
 
-# generation DIR ZORIL ZILC: build the three tools into DIR with the given compiler and zilc.
+# generation DIR ZORIL ZILC: build the three tools at WORK with the given compiler and zilc, then move them to DIR.
 generation() {
     _dir="$1"
     _cc="$2"
     _zc="$3"
+    rm -f "$WORK"/*
     for _spec in "zoril src/main.zrl -I src --runtime-first" "zilc tools/zilc/src/main.zrl -I src -I tools/zilc/src" \
                  "zbuild tools/zbuild/src/main.zrl -I src -I tools/zbuild/src"; do
         # shellcheck disable=SC2086
@@ -61,12 +64,14 @@ generation() {
         _name="$1"
         _src="$2"
         shift 2
-        if ! ./scripts/build_zrl.sh "$_dir/$_name" "$_src" -I stdlib=stdlib "$@" -I build/gen --compiler "$_cc" --zilc "$_zc" > "$tmp/gen.log" 2>&1; then
+        if ! ./scripts/build_zrl.sh "$WORK/$_name" "$_src" -I stdlib=stdlib "$@" -I build/gen --compiler "$_cc" --zilc "$_zc" > "$tmp/gen.log" 2>&1; then
             tail -40 "$tmp/gen.log" >&2
             echo "$_name: the rebuild failed" >&2
             return 1
         fi
+        mv -f "$WORK/$_name" "$_dir/$_name"
     done
+    rm -f "$WORK"/*
 }
 
 give_up() {
