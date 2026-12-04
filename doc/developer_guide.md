@@ -6,7 +6,7 @@ This guide is for developers and contributors working on the Zoril compiler tool
 
 ## 1. Developer Prerequisites
 
-Compiling Zoril from source requires only a C compiler, GNU Make, QBE, and GNU binutils (as detailed in the [README](../README.md)). However, developing changes, running the full verification test suites, fuzzing, and executing pre-merge gates require additional tools.
+Compiling Zoril from source requires only a C compiler, GNU Make, QBE, and GNU binutils (as detailed in [INSTALL.md](../INSTALL.md)). However, developing changes, running the full verification test suites, fuzzing, and executing pre-merge gates require additional tools.
 
 Each tool belongs to the lowest role whose command needs it (`AGENTS.md`, Portability), and a change never moves a tool into a lower role:
 

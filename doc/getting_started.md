@@ -2,7 +2,7 @@
 
 Welcome to Zoril! This guide walks you through writing and compiling your first Zoril programs, using modules, and calling external C libraries.
 
-To install a prebuilt release on x86-64 Linux, see [Installing a Prebuilt Release](../README.md#installing-a-prebuilt-release-linux-x86-64); to build the toolchain from source, see [Building & Installation](../README.md#building). If you are looking to contribute to the Zoril compiler codebase or run developer verification suites, see the [Developer Guide](developer_guide.md).
+To install a prebuilt release on x86-64 Linux, see [Installing a Prebuilt Release](../INSTALL.md#installing-a-prebuilt-release-linux-x86-64); to build the toolchain from source, see [Building & Installation](../INSTALL.md#building). If you are looking to contribute to the Zoril compiler codebase or run developer verification suites, see the [Developer Guide](developer_guide.md).
 
 In the commands below, `PREFIX` is the installation root, the directory that holds `bin/`, `lib/zoril/` and `share/zoril/`: `/usr/local` after `sudo make install`, `$HOME/.local` after `make install PREFIX=$HOME/.local`, or the directory a prebuilt release was extracted into. QBE and binutils package names are in [Dependencies](dependencies.md).
 

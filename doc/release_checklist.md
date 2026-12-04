@@ -83,4 +83,4 @@ Perform the official archive build on Alpine Linux ([Reproducible Builds](reprod
 - [ ] Push `main` and the `v<version>` tag to the primary repository and mirrors (`git.engenforge.com`, GitLab, GitHub).
 - [ ] Push companion branches: `bench/records` (`git -C bench/records push`) and `.tasks` (`tm sync --push` after recording the completion note and sweeping the release task).
 - [ ] Publish `zoril-<version>.tar.xz`, `zoril-<version>-linux-x86_64.tar.xz`, `SHA256SUMS`, `build-info.txt` (and any signature file) to `https://get.engenforge.com/zoril/<version>/`, GitLab Releases, and GitHub Releases.
-- [ ] Download the published files back from the release URL, verify `sha256sum -c SHA256SUMS`, and smoke-test extracting the binary archive into a scratch `PREFIX` per [`README.md`](../README.md#installing-a-prebuilt-release-linux-x86-64).
+- [ ] Download the published files back from the release URL, verify `sha256sum -c SHA256SUMS`, and smoke-test extracting the binary archive into a scratch `PREFIX` per [`INSTALL.md`](../INSTALL.md#installing-a-prebuilt-release-linux-x86-64).
