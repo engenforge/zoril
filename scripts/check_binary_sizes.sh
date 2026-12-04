@@ -24,7 +24,7 @@
 set -u
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-README="$REPO_ROOT/README.md"
+README="$REPO_ROOT/doc/zero_overhead.md"
 TOLERANCE=10     # percent
 
 # figures_of — the `**~N KB**` numbers in the Compact Native Binaries bullet, one per line, in order.
@@ -46,7 +46,7 @@ check_figure() {
         if (pct <= tol)
             printf "[PASS] binary-sizes: %s is %d B (%s KB), figure ~%s KB - %.1f%% away\n", label, got, sprintf("%.1f", got / 1024), kb, pct
         else
-            printf "[FAIL] binary-sizes: %s is %d B (%s KB), figure ~%s KB - %.1f%% away, more than %d%%: update README.md\n", label, got, sprintf("%.1f", got / 1024), kb, pct, tol
+            printf "[FAIL] binary-sizes: %s is %d B (%s KB), figure ~%s KB - %.1f%% away, more than %d%%: update doc/zero_overhead.md\n", label, got, sprintf("%.1f", got / 1024), kb, pct, tol
         exit(pct <= tol ? 0 : 1)
     }'
 }
@@ -156,7 +156,7 @@ fi
 figures=$(figures_of "$README")
 count=$(printf '%s\n' "$figures" | grep -c . || true)
 if [ "$count" -ne 6 ]; then
-    echo "[FAIL] binary-sizes: README.md's Compact Native Binaries bullet carries $count of the six ~N KB figures it needs (do-nothing as linked and stripped, hello world as linked and stripped, hello world through zbuild as linked and stripped)"
+    echo "[FAIL] binary-sizes: doc/zero_overhead.md's Compact Native Binaries bullet carries $count of the six ~N KB figures it needs (do-nothing as linked and stripped, hello world as linked and stripped, hello world through zbuild as linked and stripped)"
     exit 1
 fi
 f1=$(printf '%s\n' "$figures" | sed -n 1p)

@@ -50,6 +50,8 @@ To isolate these factors, the benchmark harness (`scripts/perf_gap.sh`) compares
 2. **Backend Accounts for the GCC Gap:** The 2.39x geometric-mean execution time difference between Zoril and `gcc -O2` on these six workloads (1.05 x 2.28) is dominated by the backend: handwritten C compiled through QBE (`cproc`) is already **2.28x** slower than `gcc -O2`.
 3. **Zero-Cost Bounds Checking in Dominant Loops:** In `array_loop` (`bench/cross_lang/array_loop/`), an array iteration guarded by `while i < 4096` was benchmarked against an unchecked raw-pointer version (`array_loop_ptr.zrl`). Comparison of emitted assembly (`cmp -s array_loop.s array_loop_ptr.s`) confirms that the generated assembly is **byte-identical**. The compiler's inductive condition analysis (`src/index_facts.zrl`) proves the loop index in-bounds at compile time and elides the bounds check, leaving **zero checking instructions** in the loop body.
 
+- **Compact Native Binaries:** a program that only returns is **~10 KB** (**~8.5 KB** stripped), the getting-started hello world **~18 KB** (**~14 KB** stripped), and through `zbuild` **~38 KB** (**~25 KB** stripped). They are static Linux x86-64 ELF files.
+
 ---
 
 ## 3. Measurements Alongside Rust, Zig, and Hare
