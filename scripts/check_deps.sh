@@ -7,7 +7,7 @@
 #
 # Profiles:
 #   seed      - C compiler (needed only for initial stage0-C seed compiler)
-#   build     - backend, assembler, linker, awk, sed (optional: timeout, git)
+#   build     - backend, assembler, linker, awk, sed, cmp (optional: timeout, git)
 #   install   - build (the man pages are committed, so installing needs no scdoc)
 #   test      - build + flock, mkfifo, xargs (optional: lua, setsid, valgrind, dprint, rustc, scdoc)
 #   preflight - test + git, timeout, scdoc
@@ -57,7 +57,7 @@ if [ "${1:-}" = "--fingerprint" ]; then
     LINKER_BIN="${LINKER_BIN:-ld}"
     CPROC_BIN="${CPROC:-cproc}"
     MINIMAL_CPP_BIN="${MINIMAL_CPP:-mcpp}"
-    for _t in "$BACKEND_BIN" "$ASSEMBLER_BIN" "$LINKER_BIN" "$CC_BIN" awk sed bash flock mkfifo xargs lua rustc scdoc setsid valgrind dprint timeout git "$CPROC_BIN" "$MINIMAL_CPP_BIN"; do
+    for _t in "$BACKEND_BIN" "$ASSEMBLER_BIN" "$LINKER_BIN" "$CC_BIN" awk sed cmp bash flock mkfifo xargs lua rustc scdoc setsid valgrind dprint timeout git "$CPROC_BIN" "$MINIMAL_CPP_BIN"; do
         _bin="${_t%% *}"
         if command -v "$_bin" >/dev/null 2>&1; then
             _ver=""
@@ -286,6 +286,7 @@ add_profile_build() {
     check_required "linker" "$LINKER_BIN" "system linker"
     check_required "awk" "awk" "build scripts and code generation"
     check_required "sed" "sed" "build scripts and string manipulation"
+    check_required "cmp" "cmp" "fixpoint and output comparison (diffutils)"
     check_optional "timeout" "build timeouts"
     check_optional "git" "git versioning"
 }
