@@ -1416,11 +1416,14 @@ EOF
 set +e; "$EXT_DIR/project/app_outside"; rc=$?; set -e
 [ "$rc" -eq 47 ] || { echo "FAIL: edited app_outside exited $rc, expected 47"; exit 1; }
 
-# 35e. Equivalence check: clean build in a separate directory matches byte-for-byte
+# 35e. Equivalence check: clean build in a separate directory matches byte-for-byte.
+# Reuse the same --cache-dir path (after wiping it) so GNU ld 2.35, which records
+# the full .o path argument in STT_FILE, sees the same object paths as 35d.
 mkdir -p "$EXT_DIR/clean_proj"
 cp "$EXT_DIR/project/main.zrl" "$EXT_DIR/clean_proj/"
 touch "$EXT_DIR/clean_proj/.zoril-root"
-(cd /tmp && "$ZBUILD_BIN" --compiler "$ZORIL_CC" --zilc "$ZILC_CC" --root "$EXT_DIR/clean_proj" --cache-dir "$EXT_DIR/clean_proj/.c" -I "stdlib=$REPO_STDLIB" -I "$EXT_DIR/ext_lib_a" -I "$EXT_DIR/ext_lib_b" -o "$EXT_DIR/clean_proj/app_clean" "$EXT_DIR/clean_proj/main.zrl" > /dev/null)
+rm -rf "$EXT_DIR/project/.c"
+(cd /tmp && "$ZBUILD_BIN" --compiler "$ZORIL_CC" --zilc "$ZILC_CC" --root "$EXT_DIR/clean_proj" --cache-dir "$EXT_DIR/project/.c" -I "stdlib=$REPO_STDLIB" -I "$EXT_DIR/ext_lib_a" -I "$EXT_DIR/ext_lib_b" -o "$EXT_DIR/clean_proj/app_clean" "$EXT_DIR/clean_proj/main.zrl" > /dev/null)
 cmp -s "$EXT_DIR/project/app_outside" "$EXT_DIR/clean_proj/app_clean" || { echo "FAIL: incremental binary differs from clean binary"; exit 1; }
 echo "  [PASS] project outside repo with external -I builds from CWD and /tmp, no-op compiles 0, matches clean build"
 
