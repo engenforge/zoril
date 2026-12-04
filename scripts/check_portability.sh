@@ -15,6 +15,7 @@
 #  11. awk regexes and functions that BusyBox, mawk and POSIX awks reject (gawk-only features)
 #  12. kill -SIG -- pid (dash's kill rejects "--")
 #  13. diff output read by its "<" / ">" markers (BusyBox diff writes only unified format)
+#  14. git commit / commit-tree / tag without disabling signing (commit.gpgsign=false / tag.gpgsign=false)
 #
 # Usage:
 #   scripts/check_portability.sh             Run checks
@@ -127,6 +128,12 @@ awk "{ if (match(\$0, /[][a]+/)) print; if (\$0 ~ /\\[(PASS|FAIL)\\]/) print; su
     test_bad_construct "a bash-shebang script run with sh" '#!/bin/sh
 sh scripts/needs_bash.sh'
     rm -f "$tmp/scripts/needs_bash.sh"
+    test_bad_construct "git commit without disabling signing" '#!/bin/sh
+git -C "$dir" commit -m "auto"'
+    test_good_construct "git commit with commit.gpgsign=false" '#!/bin/sh
+git -C "$dir" -c commit.gpgsign=false commit -m "auto"'
+    test_good_construct "echo mentioning git commit" '#!/bin/sh
+echo "no git commit here"'
 
     if ! "$0" "$tmp" > "$tmp/out" 2>&1; then
         echo "[FAIL] selftest: good script failed portability check" >&2
@@ -488,6 +495,30 @@ for f in $FILES; do
 done
 if [ "$diffmark_fail" -eq 0 ]; then
     echo "[PASS] portability: no script reads classic diff markers"
+fi
+
+# 14. git commit / commit-tree / tag in scripts must disable GPG/SSH signing
+#     (`-c commit.gpgsign=false`, `-c tag.gpgsign=false`, or `--no-gpg-sign`): `test.sh` clears
+#     GIT_CONFIG_GLOBAL, so an omitted flag only surfaces when run standalone or in preflight.
+gitsign_fail=0
+for f in "$TARGET_ROOT"/scripts/*.sh "$TARGET_ROOT"/scripts/lib/*.sh; do
+    [ -f "$f" ] || continue
+    case "$(basename "$f")" in
+        check_portability.sh) continue ;;
+    esac
+    matches=$(grep -n -E '(^|[[:space:];`\(])git[[:space:]]+(-[Cc][[:space:]]+[^[:space:]]+[[:space:]]+|--[A-Za-z0-9_=-]+[[:space:]]+)*(commit|commit-tree|tag)([[:space:]]|$)' "$f" 2>/dev/null \
+        | grep -v '^[0-9]*:[[:space:]]*#' \
+        | grep -v -E '^[0-9]*:[[:space:]]*(echo|printf)[[:space:]]' \
+        | grep -v -E '(commit\.gpgsign[= ]false|tag\.gpgsign[= ]false|--no-gpg-sign)' || true)
+    if [ -n "$matches" ]; then
+        echo "[FAIL] portability: $f runs git commit/commit-tree/tag without disabling signing (-c commit.gpgsign=false / -c tag.gpgsign=false):"
+        printf '%s\n' "$matches" | sed 's/^/       /'
+        gitsign_fail=1
+        fail=1
+    fi
+done
+if [ "$gitsign_fail" -eq 0 ]; then
+    echo "[PASS] portability: all git commit/commit-tree/tag calls in scripts disable signing"
 fi
 
 # 9. Test portability and layout library helpers

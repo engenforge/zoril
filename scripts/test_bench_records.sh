@@ -46,8 +46,10 @@ setup_scratch_repo() {
         git -C "$_sr" init -q
         git -C "$_sr" config user.email "test@example.com"
         git -C "$_sr" config user.name "Test"
+        git -C "$_sr" config commit.gpgsign false
+        git -C "$_sr" config tag.gpgsign false
         git -C "$_sr" add scripts bench/cross_lang/tolerances.cfg bench/cross_lang/children_maxrss.c
-        git -C "$_sr" commit -q -m "init"
+        git -C "$_sr" -c commit.gpgsign=false commit -q -m "init"
     fi
 }
 
@@ -59,7 +61,7 @@ git -C "$r1/bench/records" config user.email "test@example.com"
 git -C "$r1/bench/records" config user.name "Test"
 printf 'init\n' > "$r1/bench/records/README.md"
 git -C "$r1/bench/records" add README.md
-git -C "$r1/bench/records" commit -q -m "records init"
+git -C "$r1/bench/records" -c commit.gpgsign=false commit -q -m "records init"
 rc=0
 out="$(BENCH_HOST_ID=aaaaaaaaaaaa "$r1/scripts/bench_cross_lang.sh" --force --check-thresholds-only 2>&1)" || rc=$?
 expect "R1: mounted records worktree commits row" 0 "new host aaaaaaaaaaaa"
@@ -89,7 +91,7 @@ git -C "$r4/bench/records" config user.email "test@example.com"
 git -C "$r4/bench/records" config user.name "Test"
 printf 'init\n' > "$r4/bench/records/README.md"
 git -C "$r4/bench/records" add README.md
-git -C "$r4/bench/records" commit -q -m "records init"
+git -C "$r4/bench/records" -c commit.gpgsign=false commit -q -m "records init"
 _r4_gitdir=$(git -C "$r4/bench/records" rev-parse --git-dir)
 touch "$_r4_gitdir/index.lock"
 rc=0
@@ -105,7 +107,7 @@ git -C "$r5/bench/records" config user.email "test@example.com"
 git -C "$r5/bench/records" config user.name "Test"
 printf 'init\n' > "$r5/bench/records/README.md"
 git -C "$r5/bench/records" add README.md
-git -C "$r5/bench/records" commit -q -m "records init"
+git -C "$r5/bench/records" -c commit.gpgsign=false commit -q -m "records init"
 printf 'untracked\n' > "$r5/untracked_note.txt"
 rc=0
 out="$(BENCH_HOST_ID=aaaaaaaaaaaa "$r5/scripts/bench_cross_lang.sh" --force --check-thresholds-only 2>&1)" || rc=$?
@@ -127,7 +129,7 @@ git -C "$r6/bench/records" config user.email "test@example.com"
 git -C "$r6/bench/records" config user.name "Test"
 printf 'init\n' > "$r6/bench/records/README.md"
 git -C "$r6/bench/records" add README.md
-git -C "$r6/bench/records" commit -q -m "records init"
+git -C "$r6/bench/records" -c commit.gpgsign=false commit -q -m "records init"
 _r6_pids=""
 for _r6_i in 1 2 3 4; do
     BENCH_HOST_ID=aaaaaaaaaaaa "$r6/scripts/bench_cross_lang.sh" --force --check-thresholds-only > "$tmp/r6_out_$_r6_i" 2>&1 &
@@ -156,13 +158,32 @@ git -C "$r7/bench/records" config user.email "test@example.com"
 git -C "$r7/bench/records" config user.name "Test"
 printf 'init\n' > "$r7/bench/records/README.md"
 git -C "$r7/bench/records" add README.md
-git -C "$r7/bench/records" commit -q -m "records init"
+git -C "$r7/bench/records" -c commit.gpgsign=false commit -q -m "records init"
 _r7_gitdir=$(git -C "$r7/bench/records" rev-parse --git-dir)
 touch "$_r7_gitdir/index.lock"
 rc=0
 out="$(BENCH_HOST_ID=aaaaaaaaaaaa "$r7/scripts/bench_cross_lang.sh" --force --check-thresholds-only 2>&1)" || rc=$?
 rm -f "$_r7_gitdir/index.lock"
 expect "R7: persistent lock fails with appended but not committed" 1 "but not committed"
+
+# R8: commit.gpgsign=true is bypassed so automated records commits do not prompt for signing
+r8="$tmp/r8"
+setup_scratch_repo "$r8" with_git
+git -C "$r8" worktree add -q --orphan -b records "$r8/bench/records"
+git -C "$r8/bench/records" config user.email "test@example.com"
+git -C "$r8/bench/records" config user.name "Test"
+printf 'init\n' > "$r8/bench/records/README.md"
+git -C "$r8/bench/records" add README.md
+git -C "$r8/bench/records" -c commit.gpgsign=false commit -q -m "records init"
+git -C "$r8" config commit.gpgsign true
+git -C "$r8" config gpg.program /nonexistent/gpg-signer
+rc=0
+out="$(BENCH_HOST_ID=aaaaaaaaaaaa "$r8/scripts/bench_cross_lang.sh" --force --check-thresholds-only 2>&1)" || rc=$?
+expect "R8: commit.gpgsign=true does not block records commit" 0 "new host aaaaaaaaaaaa"
+if [ "$(git -C "$r8/bench/records" rev-list --count HEAD)" -ne 2 ]; then
+    echo "[FAIL] R8: records branch commit count check failed"
+    errors=$((errors + 1))
+fi
 
 # F1-F4: scripts/record_figures.sh in scratch repositories
 cat > "$tmp/stub_figures.sh" << 'EOF'
@@ -188,13 +209,13 @@ f1="$tmp/f1"
 setup_scratch_repo "$f1" with_git
 cp "$REC_FIG" "$f1/scripts/record_figures.sh"
 git -C "$f1" add scripts/record_figures.sh
-git -C "$f1" commit -q -m "add record_figures"
+git -C "$f1" -c commit.gpgsign=false commit -q -m "add record_figures"
 git -C "$f1" worktree add -q --orphan -b records "$f1/bench/records"
 git -C "$f1/bench/records" config user.email "test@example.com"
 git -C "$f1/bench/records" config user.name "Test"
 printf 'init\n' > "$f1/bench/records/README.md"
 git -C "$f1/bench/records" add README.md
-git -C "$f1/bench/records" commit -q -m "records init"
+git -C "$f1/bench/records" -c commit.gpgsign=false commit -q -m "records init"
 rc=0
 out="$(FIGURES_SCRIPT="$tmp/stub_figures.sh" "$f1/scripts/record_figures.sh" 2>&1)" || rc=$?
 _f1_hdr=$(awk -F'\t' 'NR == 1 { print NF }' "$f1/bench/records/figures_history.tsv" 2>/dev/null || echo 0)
@@ -253,13 +274,13 @@ f4="$tmp/f4"
 setup_scratch_repo "$f4" with_git
 cp "$REC_FIG" "$f4/scripts/record_figures.sh"
 git -C "$f4" add scripts/record_figures.sh
-git -C "$f4" commit -q -m "add record_figures"
+git -C "$f4" -c commit.gpgsign=false commit -q -m "add record_figures"
 git -C "$f4" worktree add -q --orphan -b records "$f4/bench/records"
 git -C "$f4/bench/records" config user.email "test@example.com"
 git -C "$f4/bench/records" config user.name "Test"
 printf 'init\n' > "$f4/bench/records/README.md"
 git -C "$f4/bench/records" add README.md
-git -C "$f4/bench/records" commit -q -m "records init"
+git -C "$f4/bench/records" -c commit.gpgsign=false commit -q -m "records init"
 rc=0
 out="$(ZORIL_BIN="$tmp/stub_zoril.sh" FIGURES_SCRIPT="$tmp/stub_figures.sh" "$f4/scripts/record_figures.sh" 2>&1)" || rc=$?
 _f4_ver=$(awk -F'\t' 'NR == 2 { print $3 }' "$f4/bench/records/figures_history.tsv" 2>/dev/null || echo "")
@@ -350,13 +371,13 @@ EOF
     chmod +x "$_pg/stub_bin/qbe" "$_pg/stub_bin/as" "$_pg/stub_bin/ld" "$_pg/stub_bin/cproc" "$_pg/stub_bin/gcc" "$_pg/stub_bin/valgrind"
 
     git -C "$_pg" add scripts/perf_gap.sh bench/perf_gap
-    git -C "$_pg" commit -q -m "add perf_gap"
+    git -C "$_pg" -c commit.gpgsign=false commit -q -m "add perf_gap"
     git -C "$_pg" worktree add -q --orphan -b records "$_pg/bench/records"
     git -C "$_pg/bench/records" config user.email "test@example.com"
     git -C "$_pg/bench/records" config user.name "Test"
     printf 'init\n' > "$_pg/bench/records/README.md"
     git -C "$_pg/bench/records" add README.md
-    git -C "$_pg/bench/records" commit -q -m "records init"
+    git -C "$_pg/bench/records" -c commit.gpgsign=false commit -q -m "records init"
 }
 
 # T1: a run appends six rows of 13 fields and one commit

@@ -70,10 +70,18 @@ records_commit() {
         if _rc_st=$(git -C "$_rc_dir" status --porcelain -- "$_rc_base" 2>/dev/null) && [ -z "$_rc_st" ]; then
             return 0
         fi
-        if _rc_err=$(git -C "$_rc_dir" add "$_rc_base" 2>&1) && \
-           _rc_err=$(git -C "$_rc_dir" commit -m "$_rc_subj" 2>&1); then
-            return 0
+        _rc_rc=0
+        if _rc_err=$(git -C "$_rc_dir" add "$_rc_base" 2>&1); then
+            if _rc_err=$(git -C "$_rc_dir" -c commit.gpgsign=false commit -m "$_rc_subj" 2>&1); then
+                return 0
+            else
+                _rc_rc=$?
+            fi
+        else
+            _rc_rc=$?
         fi
+        # Do not retry when interrupted or terminated by a signal (exit > 128; git uses 128 for fatal errors).
+        [ "$_rc_rc" -le 128 ] || return "$_rc_rc"
         _rc_try=$((_rc_try + 1))
         if [ "$_rc_try" -lt 5 ]; then
             sleep 1

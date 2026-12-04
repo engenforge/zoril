@@ -64,7 +64,7 @@ rm -rf "$WORK/plain"
 # 2. Inside another repository.
 mkdir -p "$WORK/outer"
 (cd "$WORK/outer" && git init -q . && git config user.email dist@example.invalid && git config user.name dist && git config commit.gpgsign false && git config tag.gpgsign false && git config core.hooksPath /dev/null \
-    && echo outer > file && git add file && git commit -q -m outer) || fail "cannot make a scratch repository"
+    && echo outer > file && git add file && git -c commit.gpgsign=false commit -q -m outer) || fail "cannot make a scratch repository"
 tree=$(extract "$SRC" "$WORK/outer/sub")
 [ -f "$tree/VERSION" ] || fail "the source tarball has no VERSION"
 (cd "$tree" && step "inside a git repository: make" "$WORK/nested.make.log" make && step "inside a git repository: make test" "$WORK/nested.test.log" make test) || exit 1
